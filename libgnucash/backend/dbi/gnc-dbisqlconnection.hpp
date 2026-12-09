@@ -54,6 +54,7 @@ public:
     bool begin_transaction () noexcept override;
     bool rollback_transaction () noexcept override;
     bool commit_transaction () noexcept override;
+    bool can_retry_commit () const noexcept override;
     bool create_table (const std::string&, const ColVec&) const noexcept override;
     bool create_index (const std::string&, const std::string&, const EntryVec&)
         const noexcept override;
@@ -86,6 +87,7 @@ public:
                                 const ColVec& info_vec) const noexcept;
     bool drop_indexes() noexcept;
 private:
+    const DbType m_type;
     QofBackend* m_qbe = nullptr;
     dbi_conn m_conn;
     std::unique_ptr<GncDbiProvider> m_provider;

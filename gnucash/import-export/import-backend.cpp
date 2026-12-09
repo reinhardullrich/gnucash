@@ -46,7 +46,6 @@
 #include "gnc-ui-util.h"
 
 #include <algorithm>
-#include <string>
 
 #define GNCIMPORT_DESC    "desc"
 #define GNCIMPORT_MEMO    "memo"
@@ -361,67 +360,37 @@ GdkPixbuf* gen_probability_pixbuf(gint score_original, GNCImportSettings *settin
 {
     constexpr gint height = 15;
     constexpr gint width_each_bar = 7;
-    constexpr gint width_first_bar = 1;
-    constexpr gint num_colors = 5;
-    constexpr size_t xpm_size = 2 + num_colors + height;
-    gchar * xpm[xpm_size];
+    constexpr guint32 black = 0x000000ff;
+    constexpr guint32 red = 0xff0000ff;
+    constexpr guint32 yellow = 0xffff00ff;
+    constexpr guint32 green = 0x008000ff;
 
     g_assert(settings);
     g_assert(widget);
 
-    auto score = std::max (0, score_original);
+    const auto score = std::max(0, score_original);
+    if (score > (G_MAXINT - 1) / width_each_bar)
+        return nullptr;
+    auto pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 1 + width_each_bar * score, height);
+    if (!pixbuf)
+        return nullptr;
+    gdk_pixbuf_fill(pixbuf, black);
 
-    /* Add size definition to xpm */
-    xpm[0] = g_strdup_printf("%d%s%d%s%d%s", (width_each_bar * score) + width_first_bar/*width*/, " ", height, " ", num_colors, " 1"/*characters per pixel*/);
-
-    /* Define used colors */
-    xpm[1] = g_strdup("  c None");
-    xpm[2] = g_strdup("g c green");
-    xpm[3] = g_strdup("y c yellow");
-    xpm[4] = g_strdup("r c red");
-    xpm[5] = g_strdup("b c black");
-
-    auto add_threshold = gnc_import_Settings_get_add_threshold(settings);
-    auto clear_threshold = gnc_import_Settings_get_clear_threshold(settings);
-    for (int i = 0; i < height; i++)
+    const auto add_threshold = gnc_import_Settings_get_add_threshold(settings);
+    const auto clear_threshold = gnc_import_Settings_get_clear_threshold(settings);
+    for (int bar = 1; bar <= score; ++bar)
     {
-        xpm[num_colors+1+i] = g_new0(char, (width_each_bar * score) + width_first_bar + 1);
-        for (int j = 0; j <= score; j++)
-        {
-            if (j == 0)
-                strcat(xpm[num_colors+1+i], "b");
-            else if (i == 0 || i == height - 1)
-                strcat(xpm[num_colors+1+i], "bbbbbb ");
-            else if (j <= add_threshold)
-                strcat(xpm[num_colors+1+i], "brrrrb ");
-            else if (j >= clear_threshold)
-                strcat(xpm[num_colors+1+i], "bggggb ");
-            else
-                strcat(xpm[num_colors+1+i], "byyyyb ");
-        }
+        const auto x = 1 + (bar - 1) * width_each_bar;
+        const auto color = bar <= add_threshold ? red : (bar >= clear_threshold ? green : yellow);
+        auto interior = gdk_pixbuf_new_subpixbuf(pixbuf, x + 1, 1, width_each_bar - 3, height - 2);
+        gdk_pixbuf_fill(interior, color);
+        g_object_unref(interior);
+
+        auto gap = gdk_pixbuf_new_subpixbuf(pixbuf, x + width_each_bar - 1, 0, 1, height);
+        gdk_pixbuf_fill(gap, 0x00000000);
+        g_object_unref(gap);
     }
-    GError *err = nullptr;
-    std::string xpm_str = "/* XPM */\nstatic char * XFACE[] = {\n";
-
-    for (auto i = 0UL; i < xpm_size - 1; i++)
-    {
-       xpm_str += "\"";
-        xpm_str += xpm[i];
-        xpm_str += "\",\n";
-        g_free(xpm[i]);
-    }
-    xpm_str += "};";
-
-    auto gstream = g_memory_input_stream_new_from_data(xpm_str.c_str(), -1,
-                                                       nullptr);
-    auto retval =
-        gdk_pixbuf_new_from_stream(G_INPUT_STREAM(gstream), nullptr, &err);
-    g_object_unref(gstream);
-
-    if (!retval && err)
-        PERR("Failed to create pixbuf from XPM data: %s", err->message);
-
-    return retval;
+    return pixbuf;
 }
 
 /*************************************************************************

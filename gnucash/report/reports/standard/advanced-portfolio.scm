@@ -1080,84 +1080,82 @@ by preventing negative stock balances.<br/>")
                include-empty show-symbol show-listing show-shares show-price basis-method
                prefer-pricelist handle-brokerage-fees
                total-basis total-value total-moneyin total-moneyout
-               total-income total-gain total-ugain total-brokerage))
+               total-income total-gain total-ugain total-brokerage)
+
+              (set! sum-total-moneyin (gnc:sum-collector-commodity total-moneyin currency exchange-fn))
+              (set! sum-total-income (gnc:sum-collector-commodity total-income currency exchange-fn))
+              (set! sum-total-gain (gnc:sum-collector-commodity total-gain currency exchange-fn))
+              (set! sum-total-ugain (gnc:sum-collector-commodity total-ugain currency exchange-fn))
+              (set! sum-total-both-gains (gnc:make-gnc-monetary currency (gnc-numeric-add (gnc:gnc-monetary-amount sum-total-gain)
+                                                                                          (gnc:gnc-monetary-amount sum-total-ugain)
+                                                                                          (gnc-commodity-get-fraction currency) GNC-RND-ROUND)))
+              (set! sum-total-brokerage (gnc:sum-collector-commodity total-brokerage currency exchange-fn))
+              (set! sum-total-totalreturn (gnc:make-gnc-monetary currency (gnc-numeric-add (gnc:gnc-monetary-amount sum-total-both-gains)
+                                                                                               (gnc:gnc-monetary-amount sum-total-income)
+                                                                                           (gnc-commodity-get-fraction currency) GNC-RND-ROUND)))
+
+              (gnc:html-table-append-row/markup!
+               table
+               "grand-total"
+               (list
+                (gnc:make-html-table-cell/size
+                 1 17 (gnc:make-html-text (gnc:html-markup-hr)))))
+
+              ;; finish building the totals columns, now that totals are complete
+              (append! totalscols (list
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" (gnc:sum-collector-commodity total-basis currency exchange-fn))
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" (gnc:sum-collector-commodity total-value currency exchange-fn))
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-moneyin)
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" (gnc:sum-collector-commodity total-moneyout currency exchange-fn))
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-gain)
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-ugain)
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-both-gains)
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell"
+                                    (let* ((totalinvalue (gnc-numeric-to-double
+                                                          (gnc:gnc-monetary-amount sum-total-moneyin)))
+                                           (totalgainvalue (gnc-numeric-to-double
+                                                            (gnc:gnc-monetary-amount sum-total-both-gains)))
+                                           )
+                                      (if (= 0.0 totalinvalue)
+                                          ""
+                                          (format #f "~,2f%" (* 100 (/ totalgainvalue totalinvalue))))))
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-income)))
+              (if (not (eq? handle-brokerage-fees 'ignore-brokerage))
+                  (append! totalscols (list
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-brokerage))))
+              (append! totalscols (list
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell" sum-total-totalreturn)
+                                   (gnc:make-html-table-cell/markup
+                                    "total-number-cell"
+                                    (let* ((totalinvalue (gnc-numeric-to-double
+                                                          (gnc:gnc-monetary-amount sum-total-moneyin)))
+                                           (totalreturnvalue (gnc-numeric-to-double
+                                                              (gnc:gnc-monetary-amount sum-total-totalreturn)))
+                                     )
+                                      (if (= 0.0 totalinvalue)
+                                          ""
+                                          (format #f "~,2f%" (* 100 (/ totalreturnvalue totalinvalue))))))
+                                   ))
+
+
+              (gnc:html-table-append-row/markup!
+               table
+               "grand-total"
+               totalscols))
             (lambda (k reason)
               (gnc:html-document-add-object!
                document (format #f OVERFLOW-ERROR reason))))
-
-
-          (set! sum-total-moneyin (gnc:sum-collector-commodity total-moneyin currency exchange-fn))
-          (set! sum-total-income (gnc:sum-collector-commodity total-income currency exchange-fn))
-          (set! sum-total-gain (gnc:sum-collector-commodity total-gain currency exchange-fn))
-          (set! sum-total-ugain (gnc:sum-collector-commodity total-ugain currency exchange-fn))
-          (set! sum-total-both-gains (gnc:make-gnc-monetary currency (gnc-numeric-add (gnc:gnc-monetary-amount sum-total-gain)
-                                                                                      (gnc:gnc-monetary-amount sum-total-ugain)
-                                                                                      (gnc-commodity-get-fraction currency) GNC-RND-ROUND)))
-          (set! sum-total-brokerage (gnc:sum-collector-commodity total-brokerage currency exchange-fn))
-          (set! sum-total-totalreturn (gnc:make-gnc-monetary currency (gnc-numeric-add (gnc:gnc-monetary-amount sum-total-both-gains)
-                                                                                           (gnc:gnc-monetary-amount sum-total-income)
-                                                                                       (gnc-commodity-get-fraction currency) GNC-RND-ROUND)))
-
-          (gnc:html-table-append-row/markup!
-           table
-           "grand-total"
-           (list
-            (gnc:make-html-table-cell/size
-             1 17 (gnc:make-html-text (gnc:html-markup-hr)))))
-
-          ;; finish building the totals columns, now that totals are complete
-          (append! totalscols (list
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" (gnc:sum-collector-commodity total-basis currency exchange-fn))
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" (gnc:sum-collector-commodity total-value currency exchange-fn))
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-moneyin)
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" (gnc:sum-collector-commodity total-moneyout currency exchange-fn))
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-gain)
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-ugain)
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-both-gains)
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell"
-                                (let* ((totalinvalue (gnc-numeric-to-double
-                                                      (gnc:gnc-monetary-amount sum-total-moneyin)))
-                                       (totalgainvalue (gnc-numeric-to-double
-                                                        (gnc:gnc-monetary-amount sum-total-both-gains)))
-                                       )
-                                  (if (= 0.0 totalinvalue)
-                                      ""
-                                      (format #f "~,2f%" (* 100 (/ totalgainvalue totalinvalue))))))
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-income)))
-          (if (not (eq? handle-brokerage-fees 'ignore-brokerage))
-              (append! totalscols (list
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-brokerage))))
-          (append! totalscols (list
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell" sum-total-totalreturn)
-                               (gnc:make-html-table-cell/markup
-                                "total-number-cell"
-                                (let* ((totalinvalue (gnc-numeric-to-double
-                                                      (gnc:gnc-monetary-amount sum-total-moneyin)))
-                                       (totalreturnvalue (gnc-numeric-to-double
-                                                          (gnc:gnc-monetary-amount sum-total-totalreturn)))
-                                 )
-                                  (if (= 0.0 totalinvalue)
-                                      ""
-                                      (format #f "~,2f%" (* 100 (/ totalreturnvalue totalinvalue))))))
-                               ))
-
-
-          (gnc:html-table-append-row/markup!
-           table
-           "grand-total"
-           totalscols
-            )
 
           (gnc:html-document-add-object! document table)
           (if warn-price-dirty

@@ -43,6 +43,7 @@
   (advanced-matrix-tests)
   (advanced-misc-tests)
   (advanced-scenario-tests)
+  (advanced-incomplete-total-test)
   (no-account-tests)
   (test-end "test-portfolios.scm"))
 
@@ -793,6 +794,28 @@
 (define (sell env a month shares proceeds)
   (post env a 1 month 2000
         `(("XYZ" ,(- proceeds) ,(- shares)) ("Bank" ,proceeds ,proceeds))))
+
+(define (advanced-incomplete-total-test)
+  (test-group-with-cleanup "incomplete advanced portfolio"
+    (call-with-values (lambda () (make-accounts '("ACME" "XYZ")))
+      (lambda (env a)
+        (post env a 1 1 2000 '(("ACME" 100 10) ("Bank" -100 -100)))
+        ;; Covering a short position brings the denominator of average basis to zero.
+        (buy env a 1 10 100)
+        (sell env a 2 15 150)
+        (buy env a 3 5 50)
+        (let ((sxml (render-sxml
+                     advanced-uuid
+                     `(("General" "Date" (absolute . ,(dmy 31 12 2000)))
+                       ("Accounts" "Accounts" ,(map (cut assoc-ref a <>) '("ACME" "XYZ")))
+                       ("Accounts" "Include accounts with no shares" #t)))))
+          (test-assert "completed holding is shown" (row-for sxml "ACME"))
+          (test-assert "calculation error is shown"
+            (string-contains (page-text sxml) "division-by-zero"))
+          (test-assert "partial holdings have no total"
+            (not (find (lambda (row) (equal? (car row) "Total"))
+                       (table-rows sxml)))))))
+    (teardown)))
 
 (define (no-account-tests)
   ;; the only way to reach the warning is a book with no accounts at all

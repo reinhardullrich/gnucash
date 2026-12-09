@@ -1302,7 +1302,7 @@ gnc_main_window_prompt_for_save (GtkWidget *window)
     {
     case GTK_RESPONSE_APPLY:
         gnc_file_save (GTK_WINDOW (window));
-        return FALSE;
+        return qof_book_session_not_saved(gnc_get_current_book());
 
     case GTK_RESPONSE_CLOSE:
         qof_book_mark_session_saved(book);
@@ -3074,6 +3074,8 @@ gnc_main_window_engine_commit_error_callback( gpointer data,
     const gchar *reason = _("Unable to save to database.");
     if ( errcode == ERR_BACKEND_READONLY )
         reason = _("Unable to save to database: Book is marked read-only.");
+    if (errcode == ERR_SQL_COMMIT_PENDING)
+        reason = _("The database is busy. Your changes are still unsaved. Please try saving again.");
     dialog = gtk_message_dialog_new( GTK_WINDOW(window),
                                      GTK_DIALOG_DESTROY_WITH_PARENT,
                                      GTK_MESSAGE_ERROR,

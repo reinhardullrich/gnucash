@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <utility>
 #include "qof.h"
+#include "gnc-engine.h"
 #include "qofbook-p.hpp"
 #include "qofid-p.h"
 #include "kvp-frame.hpp"
@@ -663,6 +664,14 @@ qof_instance_mark_clean (QofInstance *inst)
 }
 
 void
+qof_instance_mark_staged (QofInstance *inst)
+{
+    auto priv = GET_PRIVATE(inst);
+    priv->dirty = TRUE;
+    priv->infant = FALSE; // Further edits update the row in the open transaction.
+}
+
+void
 qof_instance_print_dirty (const QofInstance *inst, gpointer dummy)
 {
     QofInstancePrivate *priv;
@@ -990,6 +999,7 @@ qof_commit_edit_part2(QofInstance *inst,
 
     /* See if there's a backend.  If there is, invoke it. */
     auto be = qof_book_get_backend(priv->book);
+    bool staged_error = false;
     if (be)
     {
         QofBackendError errcode;
@@ -1003,7 +1013,13 @@ qof_commit_edit_part2(QofInstance *inst,
 
         be->commit(inst);
         errcode = be->get_error();
-        if (errcode != ERR_BACKEND_NO_ERR)
+        if (errcode == ERR_SQL_COMMIT_PENDING)
+        {
+            // Complete the in-memory edit, including split updates and deletions.
+            // The SQL backend keeps the book dirty until the outer commit succeeds.
+            staged_error = true;
+        }
+        else if (errcode != ERR_BACKEND_NO_ERR)
         {
             /* XXX Should perform a rollback here */
             priv->do_free = FALSE;
@@ -1022,11 +1038,15 @@ qof_commit_edit_part2(QofInstance *inst,
     {
         if (on_free)
             on_free(inst);
-        return TRUE;
     }
-
-    if (on_done)
+    else if (on_done)
         on_done(inst);
+
+    if (staged_error)
+    {
+        be->set_error(ERR_SQL_COMMIT_PENDING);
+        gnc_engine_signal_commit_error(ERR_SQL_COMMIT_PENDING);
+    }
     return TRUE;
 }
 

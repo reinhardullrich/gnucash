@@ -534,6 +534,10 @@ show_session_error (GtkWindow *parent,
         uh_oh = TRUE;
         break;
 
+    case ERR_SQL_COMMIT_PENDING:
+        gnc_error_dialog (parent, "%s", _("The database is busy. Your changes are still unsaved. Please try saving again."));
+        break;
+
     case ERR_SQL_DB_BUSY:
         fmt = _("The SQL database is in use by other users, "
                 "and the upgrade cannot be performed until they logoff. "
@@ -1496,7 +1500,7 @@ gnc_file_save (GtkWindow *parent)
         newfile = qof_session_get_url(session);
         show_session_error (parent, io_err, newfile, GNC_FILE_DIALOG_SAVE);
 
-        if (been_here_before) return;
+        if (io_err == ERR_SQL_COMMIT_PENDING || been_here_before) return;
         been_here_before = TRUE;
         gnc_file_save_as (parent);   /* been_here prevents infinite recursion */
         been_here_before = FALSE;

@@ -28,6 +28,7 @@
 #pragma GCC diagnostic pop
 
 #include <gmock/gmock.h>
+#include <array>
 
 #include <config.h>
 
@@ -327,10 +328,42 @@ TEST_F(ImportBackendBayesTest, CreateTransInfo)
 
 TEST_F(ImportBackendBayesTest, gen_probability_pixbuf_test)
 {
+    using namespace testing;
+    ON_CALL(m_prefs, get_float(StrEq(GNC_PREFS_GROUP_IMPORT), StrEq(GNC_PREF_AUTO_ADD_THRESHOLD)))
+        .WillByDefault(Return(1));
+    ON_CALL(m_prefs, get_float(StrEq(GNC_PREFS_GROUP_IMPORT), StrEq(GNC_PREF_AUTO_CLEAR_THRESHOLD)))
+        .WillByDefault(Return(3));
+
     auto settings = gnc_import_Settings_new();
-    GObject parent;
-    auto pixbuf = gen_probability_pixbuf(8, settings, (GtkWidget*)&parent);
-    EXPECT_NE(pixbuf, nullptr);
+    GObject parent{};
+    auto pixbuf = gen_probability_pixbuf(3, settings, reinterpret_cast<GtkWidget*>(&parent));
+    ASSERT_NE(pixbuf, nullptr);
+    ASSERT_EQ(gdk_pixbuf_get_width(pixbuf), 22);
+    ASSERT_EQ(gdk_pixbuf_get_height(pixbuf), 15);
+    ASSERT_TRUE(gdk_pixbuf_get_has_alpha(pixbuf));
+
+    const auto pixel = [pixbuf](int x, int y) {
+        const auto p = gdk_pixbuf_read_pixels(pixbuf) + y * gdk_pixbuf_get_rowstride(pixbuf) + 4 * x;
+        return std::array<guint8, 4>{p[0], p[1], p[2], p[3]};
+    };
+    EXPECT_THAT(pixel(0, 7), ElementsAre(0, 0, 0, 255));
+    EXPECT_THAT(pixel(2, 1), ElementsAre(255, 0, 0, 255));
+    EXPECT_THAT(pixel(9, 7), ElementsAre(255, 255, 0, 255));
+    EXPECT_THAT(pixel(19, 13), ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(pixel(20, 7), ElementsAre(0, 0, 0, 255));
+    EXPECT_THAT(pixel(9, 0), ElementsAre(0, 0, 0, 255));
+    EXPECT_THAT(pixel(9, 14), ElementsAre(0, 0, 0, 255));
+    for (int x : {7, 14, 21})
+        EXPECT_EQ(pixel(x, 7)[3], 0);
     g_object_unref(pixbuf);
-    g_free(settings);
+
+    for (int score : {0, -1})
+    {
+        pixbuf = gen_probability_pixbuf(score, settings, reinterpret_cast<GtkWidget*>(&parent));
+        ASSERT_NE(pixbuf, nullptr);
+        EXPECT_EQ(gdk_pixbuf_get_width(pixbuf), 1);
+        EXPECT_EQ(gdk_pixbuf_get_height(pixbuf), 15);
+        g_object_unref(pixbuf);
+    }
+    gnc_import_Settings_delete(settings);
 }

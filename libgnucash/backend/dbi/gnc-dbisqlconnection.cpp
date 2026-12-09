@@ -78,7 +78,7 @@ GncDbiSqlStatement::add_where_cond(QofIdTypeConst type_name,
 
 GncDbiSqlConnection::GncDbiSqlConnection (DbType type, QofBackend* qbe,
                                           dbi_conn conn, SessionOpenMode mode) :
-    m_qbe{qbe}, m_conn{conn},
+    m_type{type}, m_qbe{qbe}, m_conn{conn},
     m_provider{type == DbType::DBI_SQLITE ?
             make_dbi_provider<DbType::DBI_SQLITE>() :
             type == DbType::DBI_MYSQL ?
@@ -417,6 +417,15 @@ GncDbiSqlConnection::rollback_transaction () noexcept
 }
 
 bool
+GncDbiSqlConnection::can_retry_commit () const noexcept
+{
+    // libdbi returns SQLite's native result code. SQLITE_BUSY leaves COMMIT retryable.
+    constexpr int sqlite_busy = 5;
+    return m_type == DbType::DBI_SQLITE && m_sql_savepoint == 1 &&
+           dberror() == sqlite_busy;
+}
+
+bool
 GncDbiSqlConnection::commit_transaction () noexcept
 {
     DEBUG ("COMMIT\n");
@@ -706,9 +715,11 @@ GncDbiSqlConnection::table_operation(TableOpType op) noexcept
             auto data_table = table.substr(0, table.find("_back"));
             if (std::find(data_tables.begin(), data_tables.end(),
                           data_table) != data_tables.end())
-                drop_table(table); /* Other table exists, OK. */
-            else /* No data table, restore the backup */
-                rename_table(table, data_table);
+            {
+                if (!drop_table(table)) return false;
+            }
+            else if (!rename_table(table, data_table))
+                return false;
         }
         break;
     case rollback:

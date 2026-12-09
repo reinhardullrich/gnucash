@@ -116,6 +116,8 @@ typedef enum
     ERR_SQL_BAD_DBI,		  /**< LibDBI has numeric errors */
     ERR_SQL_DBI_UNTESTABLE,       /**< could not complete test for LibDBI bug */
 
+    ERR_SQL_COMMIT_PENDING,       /**< SQLite staged the edit but could not commit it yet. */
+
     /* RPC errors */
     ERR_RPC_HOST_UNK = 4000,      /**< Host unknown */
     ERR_RPC_CANT_BIND,            /**< can't bind to address */

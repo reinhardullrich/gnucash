@@ -954,6 +954,12 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
     g_return_if_fail (book != nullptr);
 
     ENTER ("book=%p, primary=%p", book, m_book);
+    if (m_commit_pending)
+    {
+        sync(book);
+        if (check_error())
+            return;
+    }
     if (!conn->begin_transaction())
     {
         LEAVE("Failed to obtain a transaction.");
@@ -979,8 +985,22 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
         LEAVE ("Failed to create new database tables");
         return;
     }
-    conn->commit_transaction();
-    conn->table_operation (TableOpType::drop_backup);
+    if constexpr (Type == DbType::DBI_SQLITE)
+    {
+        // Finish the rewrite before COMMIT so a retry only has to commit.
+        if (!conn->table_operation(TableOpType::drop_backup))
+        {
+            conn->rollback_transaction();
+            return;
+        }
+        if (commit_for_save(book) == ERR_BACKEND_SERVER_ERR)
+            conn->rollback_transaction();
+    }
+    else
+    {
+        conn->commit_transaction();
+        conn->table_operation (TableOpType::drop_backup);
+    }
     LEAVE ("book=%p", m_book);
 }
 /* MySQL commits the transaction and all savepoints after the first CREATE

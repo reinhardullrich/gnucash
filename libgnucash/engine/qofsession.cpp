@@ -486,9 +486,12 @@ QofSessionImpl::safe_save (QofPercentageFunc percentage_func) noexcept
     auto msg = m_backend->get_message();
     if (err != ERR_BACKEND_NO_ERR)
     {
-        m_uri = "";
+        if (err != ERR_SQL_COMMIT_PENDING)
+            m_uri = "";
         push_error (err, msg);
     }
+    else if (m_last_err == ERR_SQL_COMMIT_PENDING)
+        clear_error();
 }
 
 void

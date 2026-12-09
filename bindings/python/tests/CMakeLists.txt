@@ -12,6 +12,13 @@ if (WITH_PYTHON)
   set(ASAN_ENV "${ASAN_DYNAMIC_LIB_ENV};ASAN_OPTIONS=${ASAN_TEST_OPTIONS}")
   set_tests_properties(python-bindings PROPERTIES ENVIRONMENT "$<IF:$<CONFIG:Asan>,${PYTHON_ENV};${ASAN_ENV},${PYTHON_ENV}>")
 
+  if(WITH_SQL)
+    add_test(NAME sqlite-save-retry COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_sqlite_save_retry.py)
+    get_property(python_test_env TEST python-bindings PROPERTY ENVIRONMENT)
+    set_tests_properties(sqlite-save-retry PROPERTIES ENVIRONMENT "${python_test_env}")
+  endif()
+
 endif()
 
 set(test_python_bindings_DATA
@@ -23,6 +30,7 @@ set(test_python_bindings_DATA
         test_commodity.py
         test_numeric.py
         test_session.py
+        test_sqlite_save_retry.py
         test_split.py
         test_transaction.py
         test_query.py

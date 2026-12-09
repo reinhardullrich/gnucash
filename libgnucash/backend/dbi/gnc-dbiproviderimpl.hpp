@@ -237,12 +237,20 @@ template<> StrVec
 GncDbiProviderImpl<DbType::DBI_SQLITE>::get_table_list (dbi_conn conn,
                                                         const std::string& table)
 {
-    /* Return the list, but remove the tables that sqlite3 adds for
-     * its own use. */
-    std::string dbname (dbi_conn_get_option (conn, "dbname"));
-    auto list = conn_get_table_list (conn, dbname, table);
-    auto end = std::remove(list.begin(), list.end(), "sqlite_sequence");
-    list.erase(end, list.end());
+    // libdbi's table-list helper cannot see schema changes in an open SQLite transaction.
+    char* pattern = nullptr;
+    if (!dbi_conn_quote_string_copy(conn, table.empty() ? "%" : table.c_str(), &pattern))
+        return {};
+    auto result = dbi_conn_queryf(conn,
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name NOT GLOB 'sqlite_*' AND name LIKE %s ORDER BY name", pattern);
+    free(pattern);
+    if (!result)
+        return {};
+    StrVec list;
+    while (dbi_result_next_row(result))
+        list.emplace_back(dbi_result_get_string_idx(result, 1));
+    dbi_result_free(result);
     return list;
 }
 

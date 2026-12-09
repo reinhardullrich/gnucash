@@ -147,7 +147,7 @@ gnc_import_process_trans_item (Account *base_acc,
     @param settings The user settings from which to get the threshold
 
     @param widget The parent widget in which the pixmap will eventually
-    be added.  Will be used to generate the colormap.
+    be added.
  */
 GdkPixbuf* gen_probability_pixbuf (gint score,
                                    GNCImportSettings *settings,

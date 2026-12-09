@@ -27,6 +27,7 @@
 #include <qof.h>
 #include <Account.h>
 
+#include <map>
 #include <memory>
 #include <exception>
 #include <sstream>
@@ -239,6 +240,8 @@ public:
     void finish_progress() const noexcept;
 
 protected:
+    QofBackendError commit_for_save(QofBook*);
+    bool m_commit_pending{false};
     GncSqlConnection* m_conn = nullptr;  /**< SQL connection */
     QofBook* m_book = nullptr;           /**< The primary, main open book */
     bool m_loading;        /**< We are performing an initial load */
@@ -247,6 +250,13 @@ protected:
     const char* m_time_format = nullptr; /**< Server-specific date-time string format */
     VersionVec m_versions;    /**< Version number for each table */
 private:
+    struct GuidLess
+    {
+        bool operator()(const GncGUID& lhs, const GncGUID& rhs) const noexcept
+        { return guid_compare(&lhs, &rhs) < 0; }
+    };
+    // Edits can delete instances before the enclosing SQLite transaction commits.
+    std::map<GncGUID, std::string, GuidLess> m_staged_edits;
     bool write_account_tree(Account*);
     bool write_accounts();
     bool write_transactions();
