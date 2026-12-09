@@ -662,6 +662,18 @@ qof_session_save_in_progress(const QofSession *session)
 }
 
 gboolean
+qof_session_prepare_save_as(QofSession* session)
+{
+    return !session || !session->get_backend() || session->get_backend()->prepare_save_as();
+}
+
+gboolean
+qof_session_cancel_save_as(QofSession* session)
+{
+    return !session || !session->get_backend() || session->get_backend()->cancel_save_as();
+}
+
+gboolean
 qof_session_prepare_close(QofSession* session)
 {
     if (!session || !session->get_backend())

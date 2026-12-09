@@ -18,6 +18,7 @@
   (test-qif-parse:check-number-formats)
   (test-qif-parse:parse-numbers/format)
   (test-qif-split:parse-category)
+  (test-split-allocations)
   (test-end "test-qif-imp"))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -339,3 +340,28 @@
   (test-equal "qif-split:parse-category Category/|[miscx-account]/miscx-class"
     '("Category" #f "" "miscx-account" #t "miscx-class")
     (qif-split:parse-category #f "Category/|[miscx-account]/miscx-class")))
+
+(define (test-split-allocations)
+  (define (allocate total allocations)
+    (let ((xtn (make-qif-xtn))
+          (default (make-qif-split)))
+      (qif-split:set-amount! default total)
+      (qif-xtn:set-default-split! xtn default)
+      (qif-xtn:set-splits!
+       xtn (map (lambda (item)
+                  (let ((split (make-qif-split)))
+                    ((if (eq? (car item) '%) qif-split:set-percentage! qif-split:set-amount!)
+                     split (cdr item))
+                    split))
+                allocations))
+      (and (qif-xtn:set-split-amounts!
+            xtn (qif-parse:parse-numbers/format (qif-xtn:split-amounts xtn) 'decimal))
+           (map qif-split:amount (qif-xtn:splits xtn)))))
+  (test-equal "percentage allocations" '(60 40)
+    (allocate "100" '((% . "60") (% . "40"))))
+  (test-equal "mixed allocations with reversed explicit signs" '(-60 -40)
+    (allocate "-100" '((% . "60") ($ . "40"))))
+  (test-equal "declared total differs from allocations" #f
+    (allocate "100" '(($ . "60") ($ . "30"))))
+  (test-equal "percentage without a total" #f
+    (allocate #f '((% . "100")))))

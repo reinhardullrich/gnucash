@@ -85,6 +85,11 @@ add_library	(gnc-backend-xml-utils
 
 target_link_libraries(gnc-backend-xml-utils gnc-engine ${LIBXML2_LDFLAGS} ${ZLIB_LDFLAGS})
 
+if(WITH_SQL)
+  target_link_libraries(gnc-backend-xml-utils SQLite::SQLite3)
+  target_compile_definitions(gnc-backend-xml-utils PRIVATE HAVE_SQLITE_CONVERSION_GUARD)
+endif()
+
 target_include_directories (gnc-backend-xml-utils
   PUBLIC  ${LIBXML2_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${ZLIB_INCLUDE_DIRS}

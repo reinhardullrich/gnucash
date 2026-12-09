@@ -50,6 +50,11 @@
 extern "C" {
 #endif
 
+#define GNC_TRANS_LOG_LEGACY_HEADER "mod\ttrans_guid\tsplit_guid\ttime_now\t" \
+    "date_entered\tdate_posted\tacc_guid\tacc_name\tnum\tdescription\t" \
+    "notes\tmemo\taction\treconciled\tamount\tvalue\tdate_reconciled"
+#define GNC_TRANS_LOG_HEADER GNC_TRANS_LOG_LEGACY_HEADER "\tcurrency"
+
 void    xaccOpenLog (void);
 void    xaccCloseLog (void);
 void    xaccReopenLog (void);

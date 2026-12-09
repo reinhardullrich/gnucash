@@ -28,6 +28,7 @@
 (eval-when (compile load eval expand)
   (load-extension "libgnc-gnome" "scm_init_sw_gnome_module"))
 
+(use-modules (srfi srfi-1))
 (use-modules (srfi srfi-9))
 (use-modules (sw_gnome))
 (use-modules (gnucash core-utils))
@@ -101,6 +102,7 @@
 (export qif-map-entry:set-new-acct?!)
 (export qif-map-entry:set-qif-name!)
 (export qif-split:amount)
+(export qif-split:set-percentage!)
 (export qif-split:category)
 (export qif-split:category-is-account?)
 (export qif-split:mark)
@@ -257,7 +259,7 @@
 (define <qif-split>
   (make-record-type
    'qif-split
-   '(category class memo amount category-is-account? matching-cleared mark
+   '(category class memo amount percentage category-is-account? matching-cleared mark
               miscx-category miscx-is-account? miscx-class)))
 
 (define qif-split:category 
@@ -296,6 +298,12 @@
 
 (define qif-split:amount 
   (record-accessor <qif-split> 'amount))
+
+(define qif-split:percentage
+  (record-accessor <qif-split> 'percentage))
+
+(define qif-split:set-percentage!
+  (record-modifier <qif-split> 'percentage))
 
 (define qif-split:set-amount! 
   (record-modifier <qif-split> 'amount))
@@ -469,33 +477,36 @@
 
 
 (define (qif-xtn:split-amounts self)
-  (let ((def-spl (qif-xtn:default-split self))
-	(spl-lst (qif-xtn:splits self)))
-    (map
-     (lambda (split)
-       (qif-split:amount split))
-     (if def-spl (cons def-spl spl-lst) spl-lst))))
+  (let* ((default (qif-xtn:default-split self))
+         (values (map (lambda (split)
+                        (or (qif-split:amount split) (qif-split:percentage split)))
+                      (qif-xtn:splits self))))
+    (if default (cons (qif-split:amount default) values) values)))
 
 (define (qif-xtn:set-split-amounts! self amounts)
-  (define (set-amounts neg? amounts)
-    (map 
-     (lambda (split amount)
-       (qif-split:set-amount! split (if neg? (gnc-numeric-neg amount) amount)))
-     (qif-xtn:splits self) amounts))
-
-  (define (need-neg amounts)
-    (let ((sum (gnc-numeric-zero)))
-      (for-each
-       (lambda (amt)
-	 (set! sum (gnc-numeric-add sum amt 0 GNC-DENOM-LCD)))
-       amounts)
-      (gnc-numeric-zero-p sum)))
-
-  (let ((def-spl (qif-xtn:default-split self)))
-    (if def-spl
-	(set-amounts (need-neg amounts) (cdr amounts))
-	(set-amounts #f amounts))))
-
+  (let ((default (qif-xtn:default-split self))
+        (splits (qif-xtn:splits self)))
+    (define (assign! values)
+      (for-each qif-split:set-amount! splits values)
+      #t)
+    (if (not default)
+        (assign! amounts)
+        (let ((total (and (qif-split:amount default) (car amounts))))
+          ;; Some writers reverse the signs on all explicit split amounts.
+          (define (allocations sign)
+            (map (lambda (split value)
+                   (cond ((qif-split:amount split) (* sign value))
+                         ((and total (qif-split:percentage split)) (/ (* total value) 100))
+                         (else #f)))
+                 splits (cdr amounts)))
+          (define (matches? values)
+            (and (every number? values)
+                 (or (not total) (= total (apply + values)))))
+          (let ((normal (allocations 1)))
+            (if (matches? normal)
+                (assign! normal)
+                (let ((reversed (allocations -1)))
+                  (and (matches? reversed) (assign! reversed)))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;  <qif-acct>

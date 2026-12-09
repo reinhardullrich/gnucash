@@ -242,6 +242,18 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
 }
 
 
+/* Keep the exact result so creating the entry never evaluates an expression twice. */
+static gboolean
+parse_entry_field (GtkListStore *store, GtkTreeIter *iter, gint column, const gchar *text)
+{
+    gnc_numeric result;
+    if (!*text || !gnc_exp_parser_parse (text, &result, NULL))
+        return FALSE;
+    g_autofree gchar *number = gnc_numeric_to_string (result);
+    gtk_list_store_set (store, iter, column, number, -1);
+    return TRUE;
+}
+
 /** \brief Adjusts and validates invoice import data.
 
  Replaces missing or invalid data with defaults:
@@ -257,7 +269,7 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
  - date_posted is not valid
  - account_posted does not exist
  - account posted is not the applicable type, A/P or A/R
- - price is not set
+ - price is missing or a supplied price, quantity or invoice discount is invalid
  - account does not exist
 
  Adjustment and validation for header fields is only done for the first row of an invoice,
@@ -279,7 +291,7 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
     GtkTreeIter iter, first_row_of_invoice;
     gboolean valid, row_fixed, on_first_row_of_invoice, ignore_invoice;
     gchar *id = NULL, *date_opened = NULL, *date_posted = NULL, *due_date = NULL, *account_posted = NULL,
-        *owner_id = NULL, *date = NULL, *account = NULL, *quantity = NULL, *price = NULL;
+        *owner_id = NULL, *date = NULL, *account = NULL, *quantity = NULL, *price = NULL, *discount = NULL;
     GString *running_id;
     Account *acc = NULL;
     guint dummy;
@@ -459,17 +471,28 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
                             DATE, &date,
                             ACCOUNT, &account,
                             QUANTITY, &quantity,
-                            PRICE, &price, -1);
+                            PRICE, &price,
+                            DISCOUNT, &discount, -1);
 
 
-        // Validate the price.
-        if (strlen (price) == 0)
+        if (!parse_entry_field (store, &iter, PRICE, price))
         {
-            // No valid price, delete the row
             ignore_invoice = TRUE;
-            g_string_append_printf (info,
-                                    _("Row %d, invoice %s/%u: price not set.\n"),
-                                    row, id, invoice_line);
+            g_string_append_printf (info, _("Row %d, invoice %s/%u: invalid price ‘%s’.\n"),
+                                    row, running_id->str, invoice_line, price);
+        }
+        if (*quantity && !parse_entry_field (store, &iter, QUANTITY, quantity))
+        {
+            ignore_invoice = TRUE;
+            g_string_append_printf (info, _("Row %d, invoice %s/%u: invalid quantity ‘%s’.\n"),
+                                    row, running_id->str, invoice_line, quantity);
+        }
+        if (g_ascii_strcasecmp (type, "INVOICE") == 0 &&
+            *discount && !parse_entry_field (store, &iter, DISCOUNT, discount))
+        {
+            ignore_invoice = TRUE;
+            g_string_append_printf (info, _("Row %d, invoice %s/%u: invalid discount ‘%s’.\n"),
+                                    row, running_id->str, invoice_line, discount);
         }
 
         // Validate the account
@@ -571,6 +594,7 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
         g_free (account);
         g_free (quantity);
         g_free (price);
+        g_free (discount);
 
         row++;
     }
@@ -622,7 +646,6 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
     GncInvoice *invoice;
     GncEntry *entry;
     gint day, month, year;
-    gnc_numeric value;
     GncOwner *owner;
     Account *acc = NULL;
     enum update {YES = GTK_RESPONSE_YES, NO = GTK_RESPONSE_NO, NOT_ASKED = GTK_RESPONSE_NONE} update;
@@ -790,18 +813,14 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
         notes = un_escape(notes);
         gncEntrySetDescription (entry, desc);
         gncEntrySetAction (entry, action);
-        value = gnc_numeric_zero();
-        gnc_exp_parser_parse (quantity, &value, NULL);
-        gncEntrySetQuantity (entry, value);
+        gncEntrySetQuantity (entry, gnc_numeric_from_string (quantity));
         acc = gnc_account_lookup_for_register (gnc_get_current_root_account (),
                                                account);
 
         if (g_ascii_strcasecmp (type, "BILL") == 0)
         {
             gncEntrySetBillAccount (entry, acc);
-            value = gnc_numeric_zero();
-            gnc_exp_parser_parse (price, &value, NULL);
-            gncEntrySetBillPrice (entry, value);
+            gncEntrySetBillPrice (entry, gnc_numeric_from_string (price));
             gncEntrySetBillTaxable (entry, text2bool (taxable));
             gncEntrySetBillTaxIncluded (entry, text2bool (taxincluded));
             gncEntrySetBillTaxTable (entry, gncTaxTableLookupByName (book, tax_table));
@@ -811,15 +830,11 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
         {
             gncEntrySetNotes (entry, notes);
             gncEntrySetInvAccount (entry, acc);
-            value = gnc_numeric_zero();
-            gnc_exp_parser_parse (price, &value, NULL);
-            gncEntrySetInvPrice (entry, value);
+            gncEntrySetInvPrice (entry, gnc_numeric_from_string (price));
             gncEntrySetInvTaxable (entry, text2bool (taxable));
             gncEntrySetInvTaxIncluded (entry, text2bool (taxincluded));
             gncEntrySetInvTaxTable (entry, gncTaxTableLookupByName (book, tax_table));
-            value = gnc_numeric_zero();
-            gnc_exp_parser_parse (discount, &value, NULL);
-            gncEntrySetInvDiscount (entry, value);
+            gncEntrySetInvDiscount (entry, *discount ? gnc_numeric_from_string (discount) : gnc_numeric_zero());
             gncEntrySetInvDiscountType (entry, text2disc_type (disc_type));
             gncEntrySetInvDiscountHow (entry, text2disc_how (disc_how));
             gncInvoiceAddEntry (invoice, entry);

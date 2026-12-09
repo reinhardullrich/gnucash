@@ -94,6 +94,8 @@ public:
     ~GncDbiBackend();
     void session_begin(QofSession*, const char*, SessionOpenMode) override;
     void session_end() override;
+    bool prepare_save_as() override;
+    bool cancel_save_as() override;
     bool prepare_close() override;
     void sync(QofBook*) override;
     void load(QofBook*, QofBackendLoadType) override;

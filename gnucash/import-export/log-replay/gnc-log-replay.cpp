@@ -31,6 +31,9 @@
 #include <string.h>
 #include <sys/time.h>
 #include <errno.h>
+#include <boost/algorithm/string.hpp>
+#include <set>
+#include <vector>
 
 #include "Account.h"
 #include "Transaction.h"
@@ -51,508 +54,191 @@ a unique string either in gnc-engine.h or
 locally.*/
 static QofLogModule log_module = GNC_MOD_IMPORT;
 
-/* fprintf (trans_log, "mod	guid	time_now	" \
-   "date_entered	date_posted	" \
-   "acc_guid	acc_name	num	description	" \
-   "memo	action	reconciled	" \
-   "amount	value date_reconciled\n");
-   "%c\t%s/%s\t%s\t%s\t%s\t%s\t%s\t%s\t"
-   "%s\t%s\t%s\t%c\t%lld/%lld\t%lld/%lld\t%s\n",
-*/
-#define STRING_FIELD_SIZE 256
-typedef struct _split_record
+namespace
 {
-    enum _enum_action {LOG_BEGIN_EDIT, LOG_ROLLBACK, LOG_COMMIT, LOG_DELETE} log_action;
-    int log_action_present;
-    GncGUID trans_guid;
-    int trans_guid_present;
-    GncGUID split_guid;
-    int  split_guid_present;
-    time64 log_date;
-    int log_date_present;
-    time64 date_entered;
-    int date_entered_present;
-    time64 date_posted;
-    int date_posted_present;
-    GncGUID acc_guid;
-    int acc_guid_present;
-    char acc_name[STRING_FIELD_SIZE];
-    int acc_name_present;
-    char trans_num[STRING_FIELD_SIZE];
-    int trans_num_present;
-    char trans_descr[STRING_FIELD_SIZE];
-    int trans_descr_present;
-    char trans_notes[STRING_FIELD_SIZE];
-    int trans_notes_present;
-    char split_memo[STRING_FIELD_SIZE];
-    int split_memo_present;
-    char split_action[STRING_FIELD_SIZE];
-    int split_action_present;
-    char split_reconcile;
-    int split_reconcile_present;
-    gnc_numeric amount;
-    int amount_present;
-    gnc_numeric value;
-    int value_present;
-    time64 date_reconciled;
-    int date_reconciled_present;
-} split_record;
-/********************************************************************\
- * gnc_file_log_replay_import
- * Entry point
-\********************************************************************/
-
-static char *olds;
-/* This version of strtok will only match SINGLE occurrence of delim,
-   returning a 0 length valid string between two consecutive ocurence of delim.
-   It will also return a 0 length string instead of NULL when it reaches the end of s
-*/
-static char * my_strtok (char *s, const char *delim)
+enum Column
 {
-    char *token;
-    /*DEBUG("strtok(): Start...");*/
-    if (s == NULL)
-        s = olds;
+    Action, TransGuid, SplitGuid, TimeNow, DateEntered, DatePosted, AccountGuid, AccountName,
+    Number, Description, Notes, Memo, SplitAction, Reconciled, Amount, Value, DateReconciled,
+    Currency
+};
 
-    /* Scan leading delimiters.  */
-    /*s += strspn (s, delim);*/ /*Don't do it, or we will loose count.*/
-    if (*s == '\0')
+struct Row
+{
+    std::vector<std::string> fields;
+    GncGUID split_guid{};
+    Account* account{};
+    gnc_numeric amount{}, value{};
+};
+
+bool read_line(FILE* file, std::string& line)
+{
+    char buffer[2048];
+    line.clear();
+    while (fgets(buffer, sizeof(buffer), file))
     {
-        olds = s;
-        return s;
+        line += buffer;
+        if (!line.empty() && line.back() == '\n')
+        {
+            line.pop_back();
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            return true;
+        }
+    }
+    return !ferror(file) && !line.empty();
+}
+
+// A C record is the complete set of splits after the edit. Validate it before
+// touching the book so an interrupted journal can't create half a transaction.
+const char* replay_record(FILE* file, bool has_currency, QofBook* book)
+{
+    std::vector<Row> rows;
+    std::string line;
+    while (read_line(file, line) && line != "===== END")
+    {
+        auto& row = rows.emplace_back();
+        boost::split(row.fields, line, boost::is_any_of("\t"));
+        if (row.fields.size() != (has_currency ? Currency + 1u : Currency))
+            return _("Unexpected number of fields in a transaction.");
+    }
+    if (line != "===== END")
+        return _("The log ends before the transaction is complete.");
+    if (rows.empty()) return nullptr; // Begin edit on a new transaction.
+
+    const auto& first = rows.front().fields;
+    GncGUID trans_guid;
+    if (!string_to_guid(first[TransGuid].c_str(), &trans_guid))
+        return _("Invalid transaction identifier.");
+    for (const auto& row : rows)
+        if (row.fields[TransGuid] != first[TransGuid] || row.fields[Action] != first[Action])
+            return _("The log record contains different transactions or actions.");
+
+    if (first[Action] == "B" || first[Action] == "R")
+        return nullptr;
+    auto trans = xaccTransLookup(&trans_guid, book);
+    if (first[Action] == "D")
+    {
+        if (trans)
+        {
+            xaccTransClearReadOnly(trans);
+            xaccTransDestroy(trans);
+        }
+        return nullptr;
+    }
+    if (first[Action] != "C") return _("Unknown transaction action.");
+
+    auto currency = has_currency
+        ? gnc_commodity_table_lookup_unique(gnc_commodity_table_get_table(book), first[Currency].c_str())
+        : (trans ? xaccTransGetCurrency(trans) : nullptr);
+    if (has_currency && !currency)
+        return _("The transaction currency is missing from the book or log.");
+
+    std::set<std::string> split_ids;
+    const bool infer_currency = !has_currency && !currency;
+    for (auto& row : rows)
+    {
+        const auto& f = row.fields;
+        GncGUID account_guid;
+        if (!string_to_guid(f[SplitGuid].c_str(), &row.split_guid) ||
+            !split_ids.insert(f[SplitGuid]).second ||
+            !string_to_guid(f[AccountGuid].c_str(), &account_guid) ||
+            !(row.account = xaccAccountLookup(&account_guid, book)))
+            return _("Invalid split or missing account.");
+        if (has_currency && f[Currency] != first[Currency])
+            return _("Conflicting transaction currencies.");
+        row.amount = gnc_numeric_from_string(f[Amount].c_str());
+        row.value = gnc_numeric_from_string(f[Value].c_str());
+        if (gnc_numeric_check(row.amount) || gnc_numeric_check(row.value))
+            return _("Invalid split amount or value.");
+        if (infer_currency)
+        {
+            auto commodity = xaccAccountGetCommodity(row.account);
+            if (!gnc_commodity_is_currency(commodity) || (currency && currency != commodity) ||
+                !gnc_numeric_equal(row.amount, row.value))
+                return _("This older log does not identify the currency of the new transaction.");
+            currency = commodity;
+        }
+        else if (!has_currency && currency == xaccAccountGetCommodity(row.account) &&
+                 !gnc_numeric_equal(row.amount, row.value))
+            return _("The amounts in this older log are inconsistent with the saved currency.");
     }
 
-    /* Find the end of the token.  */
-    token = s;
-    s = strpbrk (token, delim);
-    if (s == NULL)
+    if (!trans)
     {
-        /* This token finishes the string.  */
-        olds = strchr (token, '\0');
+        trans = xaccMallocTransaction(book);
+        xaccTransBeginEdit(trans);
+        qof_instance_set_guid(QOF_INSTANCE(trans), &trans_guid);
     }
     else
+        xaccTransBeginEdit(trans);
+    g_autofree char* read_only = g_strdup(xaccTransGetReadOnly(trans));
+    if (read_only) xaccTransClearReadOnly(trans);
+    xaccTransSetCurrency(trans, currency);
+    if (!first[DateEntered].empty())
+        xaccTransSetDateEnteredSecs(trans, gnc_iso8601_to_time64_gmt(first[DateEntered].c_str()));
+    if (!first[DatePosted].empty())
+        xaccTransSetDatePostedSecs(trans, gnc_iso8601_to_time64_gmt(first[DatePosted].c_str()));
+    xaccTransSetNum(trans, first[Number].c_str());
+    xaccTransSetDescription(trans, first[Description].c_str());
+    xaccTransSetNotes(trans, first[Notes].c_str());
+
+    std::set<Split*> removed;
+    for (auto node = xaccTransGetSplitList(trans); node; node = node->next)
+        removed.insert(GNC_SPLIT(node->data));
+    for (const auto& row : rows)
     {
-        /* Terminate the token and make OLDS point past it.  */
-        *s = '\0';
-        olds = s + 1;
+        auto split = xaccSplitLookup(&row.split_guid, book);
+        if (!split)
+        {
+            split = xaccMallocSplit(book);
+            xaccSplitSetGUID(split, &row.split_guid);
+        }
+        removed.erase(split);
+        xaccSplitSetParent(split, trans);
+        xaccSplitSetAccount(split, row.account);
+        const auto& f = row.fields;
+        xaccSplitSetMemo(split, f[Memo].c_str());
+        xaccSplitSetAction(split, f[SplitAction].c_str());
+        if (!f[DateReconciled].empty())
+            xaccSplitSetDateReconciledSecs(split, gnc_iso8601_to_time64_gmt(f[DateReconciled].c_str()));
+        if (!f[Reconciled].empty()) xaccSplitSetReconcile(split, f[Reconciled].front());
+        xaccSplitSetAmount(split, row.amount);
+        xaccSplitSetValue(split, row.value);
     }
-    return token;
+    for (auto split : removed) xaccSplitDestroy(split);
+    if (read_only) xaccTransSetReadOnly(trans, read_only);
+    xaccTransCommitEdit(trans);
+    return nullptr;
+}
 }
 
-static split_record interpret_split_record( char *record_line)
+const char* gnc_replay_log(FILE* file, QofBook* book)
 {
-    char * tok_ptr;
-    split_record record;
-    memset(&record, 0, sizeof(record));
-    DEBUG("interpret_split_record(): Start...");
-    if (strlen(tok_ptr = my_strtok(record_line, "\t")) != 0)
+    std::string line;
+    if (!read_line(file, line) || (line != GNC_TRANS_LOG_HEADER && line != GNC_TRANS_LOG_LEGACY_HEADER))
+        return _("The log file is empty or its header is not recognized.");
+
+    bool has_currency = line == GNC_TRANS_LOG_HEADER;
+    while (read_line(file, line))
     {
-        switch (tok_ptr[0])
+        // Reopening the journal may append another header.
+        if (line == GNC_TRANS_LOG_HEADER || line == GNC_TRANS_LOG_LEGACY_HEADER)
+            has_currency = line == GNC_TRANS_LOG_HEADER;
+        else if (line == "===== START")
         {
-        case 'B':
-            record.log_action = split_record::_enum_action::LOG_BEGIN_EDIT;
-            break;
-        case 'D':
-            record.log_action = split_record::_enum_action::LOG_DELETE;
-            break;
-        case 'C':
-            record.log_action = split_record::_enum_action::LOG_COMMIT;
-            break;
-        case 'R':
-            record.log_action = split_record::_enum_action::LOG_ROLLBACK;
-            break;
-        }
-        record.log_action_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        string_to_guid(tok_ptr, &(record.trans_guid));
-        record.trans_guid_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        string_to_guid(tok_ptr, &(record.split_guid));
-        record.split_guid_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.log_date = gnc_iso8601_to_time64_gmt(tok_ptr);
-        record.log_date_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.date_entered = gnc_iso8601_to_time64_gmt(tok_ptr);
-        record.date_entered_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.date_posted = gnc_iso8601_to_time64_gmt(tok_ptr);
-        record.date_posted_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        string_to_guid(tok_ptr, &(record.acc_guid));
-        record.acc_guid_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        strncpy(record.acc_name, tok_ptr, STRING_FIELD_SIZE - 1);
-        record.acc_name_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        strncpy(record.trans_num, tok_ptr, STRING_FIELD_SIZE - 1);
-        record.trans_num_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        strncpy(record.trans_descr, tok_ptr, STRING_FIELD_SIZE - 1);
-        record.trans_descr_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        strncpy(record.trans_notes, tok_ptr, STRING_FIELD_SIZE - 1);
-        record.trans_notes_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        strncpy(record.split_memo, tok_ptr, STRING_FIELD_SIZE - 1);
-        record.split_memo_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        strncpy(record.split_action, tok_ptr, STRING_FIELD_SIZE - 1);
-        record.split_action_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.split_reconcile = tok_ptr[0];
-        record.split_reconcile_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.amount = gnc_numeric_from_string (tok_ptr);
-        record.amount_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.value = gnc_numeric_from_string (tok_ptr);
-        record.value_present = TRUE;
-    }
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        record.date_reconciled = gnc_iso8601_to_time64_gmt(tok_ptr);
-        record.date_reconciled_present = TRUE;
-    }
-
-    if (strlen(tok_ptr = my_strtok(NULL, "\t")) != 0)
-    {
-        PERR("interpret_split_record():  Expected number of fields exceeded!");
-    }
-    DEBUG("interpret_split_record(): End");
-    return record;
-}
-
-static void dump_split_record(split_record record)
-{
-    char * string_ptr = NULL;
-    char string_buf[256];
-
-    DEBUG("dump_split_record(): Start...");
-    if (record.log_action_present)
-    {
-        switch (record.log_action)
-        {
-        case split_record::_enum_action::LOG_BEGIN_EDIT:
-            DEBUG("Log action: LOG_BEGIN_EDIT");
-            break;
-        case split_record::_enum_action::LOG_DELETE:
-            DEBUG("Log action: LOG_DELETE");
-            break;
-        case split_record::_enum_action::LOG_COMMIT:
-            DEBUG("Log action: LOG_COMMIT");
-            break;
-        case split_record::_enum_action::LOG_ROLLBACK:
-            DEBUG("Log action: LOG_ROLLBACK");
-            break;
+            if (auto error = replay_record(file, has_currency, book))
+                return error;
         }
     }
-    if (record.trans_guid_present)
-    {
-        guid_to_string_buff(&record.trans_guid, string_buf);
-        DEBUG("Transaction GncGUID: %s", string_buf);
-    }
-    if (record.split_guid_present)
-    {
-        guid_to_string_buff(&record.split_guid, string_buf);
-        DEBUG("Split GncGUID: %s", string_buf);
-    }
-    if (record.log_date_present)
-    {
-        gnc_time64_to_iso8601_buff (record.log_date, string_buf);
-        DEBUG("Log entry date: %s", string_buf);
-    }
-    if (record.date_entered_present)
-    {
-        gnc_time64_to_iso8601_buff (record.date_entered, string_buf);
-        DEBUG("Date entered: %s", string_buf);
-    }
-    if (record.date_posted_present)
-    {
-        gnc_time64_to_iso8601_buff (record.date_posted, string_buf);
-        DEBUG("Date posted: %s", string_buf);
-    }
-    if (record.acc_guid_present)
-    {
-        guid_to_string_buff(&record.acc_guid, string_buf);
-        DEBUG("Account GncGUID: %s", string_buf);
-    }
-    if (record.acc_name_present)
-    {
-        DEBUG("Account name: %s", record.acc_name);
-    }
-    if (record.trans_num_present)
-    {
-        DEBUG("Transaction number: %s", record.trans_num);
-    }
-    if (record.trans_descr_present)
-    {
-        DEBUG("Transaction description: %s", record.trans_descr);
-    }
-    if (record.trans_notes_present)
-    {
-        DEBUG("Transaction notes: %s", record.trans_notes);
-    }
-    if (record.split_memo_present)
-    {
-        DEBUG("Split memo: %s", record.split_memo);
-    }
-    if (record.split_action_present)
-    {
-        DEBUG("Split action: %s", record.split_action);
-    }
-    if (record.split_reconcile_present)
-    {
-        DEBUG("Split reconcile: %c", record.split_reconcile);
-    }
-    if (record.amount_present)
-    {
-        string_ptr = gnc_numeric_to_string(record.amount);
-        DEBUG("Record amount: %s", string_ptr);
-        g_free(string_ptr);
-    }
-    if (record.value_present)
-    {
-        string_ptr = gnc_numeric_to_string(record.value);
-        DEBUG("Record value: %s", string_ptr);
-        g_free(string_ptr);
-    }
-    if (record.date_reconciled_present)
-    {
-        gnc_time64_to_iso8601_buff (record.date_reconciled, string_buf);
-        DEBUG("Reconciled date: %s", string_buf);
-    }
-}
-
-/* File pointer must already be at the beginning of a record */
-static void  process_trans_record(  FILE *log_file)
-{
-    char read_buf[2048];
-    char *read_retval;
-    char * trans_ro = NULL;
-    const char * record_end_str = "===== END";
-    int first_record = TRUE;
-    int record_ended = FALSE;
-    split_record record;
-    Transaction * trans = NULL;
-    Split * split = NULL;
-    Account * acct = NULL;
-    QofBook * book = gnc_get_current_book();
-
-    DEBUG("process_trans_record(): Begin...\n");
-
-    while ( record_ended == FALSE)
-    {
-        read_retval = fgets(read_buf, sizeof(read_buf), log_file);
-        if (read_retval != NULL &&
-            strncmp(record_end_str, read_buf, strlen(record_end_str)) != 0) /* If we are not at the end of the record */
-        {
-            /*DEBUG("process_trans_record(): Line read: %s%s",read_buf ,"\n");*/
-
-            record = interpret_split_record(g_strchomp(read_buf));
-            dump_split_record( record);
-            if (record.log_action_present)
-            {
-                switch (record.log_action)
-                {
-                case split_record::_enum_action::LOG_BEGIN_EDIT:
-                    DEBUG("process_trans_record():Ignoring log action: LOG_BEGIN_EDIT"); /*Do nothing, there is no point*/
-                    break;
-                case split_record::_enum_action::LOG_ROLLBACK:
-                    DEBUG("process_trans_record():Ignoring log action: LOG_ROLLBACK");/*Do nothing, since we didn't do the begin_edit either*/
-                    break;
-                case split_record::_enum_action::LOG_DELETE:
-                    DEBUG("process_trans_record(): Playing back LOG_DELETE");
-                    if ((trans = xaccTransLookup (&(record.trans_guid), book)) != NULL
-                            && first_record == TRUE)
-                    {
-                        first_record = FALSE;
-                        if (xaccTransGetReadOnly(trans))
-                        {
-                            PWARN("Destroying a read only transaction.");
-                            xaccTransClearReadOnly(trans);
-                        }
-                        xaccTransBeginEdit(trans);
-                        xaccTransDestroy(trans);
-                    }
-                    else if (first_record == TRUE)
-                    {
-                        PERR("The transaction to delete was not found!");
-                    }
-                    else
-                        xaccTransDestroy(trans);
-                    break;
-                case split_record::_enum_action::LOG_COMMIT:
-                    DEBUG("process_trans_record(): Playing back LOG_COMMIT");
-                    if (record.trans_guid_present == TRUE
-                            && first_record == TRUE)
-                    {
-                        trans = xaccTransLookupDirect (record.trans_guid, book);
-                        if (trans != NULL)
-                        {
-                            DEBUG("process_trans_record(): Transaction to be edited was found");
-                            xaccTransBeginEdit(trans);
-                            trans_ro = g_strdup(xaccTransGetReadOnly(trans));
-                            if (trans_ro)
-                            {
-                                PWARN("Replaying a read only transaction.");
-                                xaccTransClearReadOnly(trans);
-                            }
-                        }
-                        else
-                        {
-                            DEBUG("process_trans_record(): Creating a new transaction");
-                            trans = xaccMallocTransaction (book);
-                            xaccTransBeginEdit(trans);
-                        }
-
-                        qof_instance_set_guid (QOF_INSTANCE (trans),
-					       &(record.trans_guid));
-                        /*Fill the transaction info*/
-                        if (record.date_entered_present)
-                        {
-                            xaccTransSetDateEnteredSecs(trans, record.date_entered);
-                        }
-                        if (record.date_posted_present)
-                        {
-                            xaccTransSetDatePostedSecs(trans, record.date_posted);
-                        }
-                        if (record.trans_num_present)
-                        {
-                            xaccTransSetNum(trans, record.trans_num);
-                        }
-                        if (record.trans_descr_present)
-                        {
-                            xaccTransSetDescription(trans, record.trans_descr);
-                        }
-                        if (record.trans_notes_present)
-                        {
-                            xaccTransSetNotes(trans, record.trans_notes);
-                        }
-                    }
-                    if (record.split_guid_present == TRUE) /*Fill the split info*/
-                    {
-                        gboolean is_new_split;
-
-                        split = xaccSplitLookupDirect (record.split_guid, book);
-                        if (split != NULL)
-                        {
-                            DEBUG("process_trans_record(): Split to be edited was found");
-                            is_new_split = FALSE;
-                        }
-                        else
-                        {
-                            DEBUG("process_trans_record(): Creating a new split");
-                            split = xaccMallocSplit(book);
-                            is_new_split = TRUE;
-                        }
-                        xaccSplitSetGUID (split, &(record.split_guid));
-                        if (record.acc_guid_present)
-                        {
-                            acct = xaccAccountLookupDirect(record.acc_guid, book);
-                            xaccAccountInsertSplit(acct, split);
-
-                            // No currency in the txn yet? Set one now.
-                            if (!xaccTransGetCurrency(trans))
-                                xaccTransSetCurrency(trans, gnc_account_or_default_currency(acct, NULL));
-                        }
-                        if (is_new_split)
-                            xaccTransAppendSplit(trans, split);
-
-                        if (record.split_memo_present)
-                        {
-                            xaccSplitSetMemo(split, record.split_memo);
-                        }
-                        if (record.split_action_present)
-                        {
-                            xaccSplitSetAction(split, record.split_action);
-                        }
-                        if (record.date_reconciled_present)
-                        {
-                            xaccSplitSetDateReconciledSecs (split, record.date_reconciled);
-                        }
-                        if (record.split_reconcile_present)
-                        {
-                            xaccSplitSetReconcile(split, record.split_reconcile);
-                        }
-
-                        if (record.amount_present)
-                        {
-                            xaccSplitSetAmount(split, record.amount);
-                        }
-                        if (record.value_present)
-                        {
-                            xaccSplitSetValue(split, record.value);
-                        }
-                    }
-                    first_record = FALSE;
-                    break;
-                }
-            }
-            else
-            {
-                PERR("Corrupted record");
-            }
-        }
-        else /* The record ended */
-        {
-            record_ended = TRUE;
-            DEBUG("process_trans_record(): Record ended\n");
-            if (trans != NULL) /*If we played with a transaction, commit it here*/
-            {
-                xaccTransScrubCurrency(trans);
-                xaccTransSetReadOnly(trans, trans_ro);
-                xaccTransCommitEdit(trans);
-                g_free(trans_ro);
-            }
-        }
-    }
+    return ferror(file) ? _("Could not read the log file.") : nullptr;
 }
 
 void gnc_file_log_replay (GtkWindow *parent)
 {
     char *selected_filename;
     char *default_dir;
-    char read_buf[256];
-    char *read_retval;
     GtkFileFilter *filter;
     FILE *log_file;
-    const char * record_start_str = "===== START";
-    /* NOTE: This string must match src/engine/TransLog.c (sans newline) */
-    const char * expected_header = "mod\ttrans_guid\tsplit_guid\ttime_now\t"
-        "date_entered\tdate_posted\tacc_guid\tacc_name\tnum\tdescription\t"
-        "notes\tmemo\taction\treconciled\tamount\tvalue\tdate_reconciled";
-
     // qof_log_set_level(GNC_MOD_IMPORT, QOF_LOG_DEBUG);
     ENTER(" ");
 
@@ -606,36 +292,8 @@ void gnc_file_log_replay (GtkWindow *parent)
             }
             else
             {
-                if ((read_retval = fgets(read_buf, sizeof(read_buf), log_file)) == NULL)
-                {
-                    DEBUG("Read error or EOF");
-                    gnc_info_dialog(NULL, "%s",
-                                    _("The log file you selected was empty."));
-                }
-                else
-                {
-                    if (strncmp(expected_header, read_buf, strlen(expected_header)) != 0)
-                    {
-                        PERR("File header not recognised:\n%s", read_buf);
-                        PERR("Expected:\n%s", expected_header);
-                        gnc_error_dialog(NULL, "%s",
-                                         _("The log file you selected cannot be read. "
-                                           "The file header was not recognized."));
-                    }
-                    else
-                    {
-                        do
-                        {
-                            read_retval = fgets(read_buf, sizeof(read_buf), log_file);
-                            /*DEBUG("Chunk read: %s",read_retval);*/
-                            if (read_retval && strncmp(record_start_str, read_buf, strlen(record_start_str)) == 0) /* If a record started */
-                            {
-                                process_trans_record(log_file);
-                            }
-                        }
-                        while (feof(log_file) == 0);
-                    }
-                }
+                if (auto error = gnc_replay_log(log_file, gnc_get_current_book()))
+                    gnc_error_dialog(parent, _("Replay stopped. %s"), error);
                 fclose(log_file);
             }
         }

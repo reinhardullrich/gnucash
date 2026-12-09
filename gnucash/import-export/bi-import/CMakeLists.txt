@@ -47,4 +47,8 @@ install(TARGETS gnc-bi-import
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # No headers to install.
 
-set_dist_list(bi_import_DIST CMakeLists.txt README ${bi_import_SOURCES} ${bi_import_noinst_HEADERS})
+set(bi_import_test_INCLUDES ${CMAKE_BINARY_DIR}/common ${GUILE_INCLUDE_DIRS})
+set(bi_import_test_LIBS gnc-bi-import gtest ${GUILE_LDFLAGS})
+gnc_add_test_with_guile(test-invoice-import test-invoice-import.cpp bi_import_test_INCLUDES bi_import_test_LIBS)
+
+set_dist_list(bi_import_DIST test-invoice-import.cpp CMakeLists.txt README ${bi_import_SOURCES} ${bi_import_noinst_HEADERS})

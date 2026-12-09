@@ -195,12 +195,7 @@ xaccOpenLog (void)
     g_free (filename);
     g_free (timestamp);
 
-    /*  Note: this must match src/import-export/log-replay/gnc-log-replay.c */
-    trans_log_stream << "mod\ttrans_guid\tsplit_guid\ttime_now\t"
-                     << "date_entered\tdate_posted\t"
-                     << "acc_guid\tacc_name\tnum\tdescription\t"
-                     << "notes\tmemo\taction\treconciled\t"
-                     << "amount\tvalue\tdate_reconciled\n"
+    trans_log_stream << GNC_TRANS_LOG_HEADER << '\n'
                      << "-----------------\n";
 }
 
@@ -239,6 +234,7 @@ xaccTransWriteLog (Transaction *trans, char flag)
     gnc_time64_to_iso8601_buff (trans->date_posted, dpost);
     guid_to_string_buff (xaccTransGetGUID(trans), trans_guid_str);
     trans_notes = xaccTransGetNotes(trans);
+    auto currency = gnc_commodity_get_unique_name(xaccTransGetCurrency(trans));
     trans_log_stream << "===== START\n";
 
     for (node = trans->splits; node; node = node->next)
@@ -281,7 +277,7 @@ xaccTransWriteLog (Transaction *trans, char flag)
                          << split->reconciled << '\t'
                          << gnc_numeric_num(amt) << '/' << gnc_numeric_denom(amt) << '\t'
                          << gnc_numeric_num(val) << '/' << gnc_numeric_denom(val) << '\t'
-                         << drecn << '\n';
+                         << drecn << '\t' << (currency ? currency : "") << '\n';
     }
 
     trans_log_stream << "===== END" << std::endl;

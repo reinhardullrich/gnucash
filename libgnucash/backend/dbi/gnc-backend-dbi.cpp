@@ -38,6 +38,7 @@
 #include <windows.h>
 #endif
 
+#include "../gnc-file-lock.hpp"
 #include <inttypes.h>
 #include <errno.h>
 #include "qof.h"
@@ -354,17 +355,6 @@ error_handler<DbType::DBI_SQLITE> (dbi_conn conn, void* user_data)
     PERR ("DBI error: %s\n", msg);
     if (dbi_be->connected())
         dbi_be->set_dbi_error (ERR_BACKEND_MISC, 0, false);
-}
-
-static bool
-has_sqlite_header(const char* path)
-{
-    char header[16]{};
-    auto file = g_fopen(path, "rb");
-    if (!file) return false;
-    auto count = fread(header, 1, sizeof(header), file);
-    fclose(file);
-    return count == sizeof(header) && memcmp(header, "SQLite format 3", sizeof(header)) == 0;
 }
 
 template <> void
@@ -925,6 +915,26 @@ GncDbiBackend<Type>::record_failed_edit(QofInstance* inst)
 }
 
 template <DbType Type> bool
+GncDbiBackend<Type>::prepare_save_as()
+{
+    if constexpr (Type != DbType::DBI_SQLITE) return true;
+    auto conn = static_cast<GncDbiSqlConnection*>(m_conn);
+    if (!conn || m_read_only) return true;
+    if (!conn->reserve_for_save_as()) return false;
+    if (prepare_close()) return true;
+    conn->resume_after_save_as();
+    return false;
+}
+
+template <DbType Type> bool
+GncDbiBackend<Type>::cancel_save_as()
+{
+    if constexpr (Type != DbType::DBI_SQLITE) return true;
+    auto conn = static_cast<GncDbiSqlConnection*>(m_conn);
+    return !conn || m_read_only || conn->resume_after_save_as();
+}
+
+template <DbType Type> bool
 GncDbiBackend<Type>::prepare_close()
 {
     if constexpr (Type != DbType::DBI_SQLITE)
@@ -951,6 +961,18 @@ template<> void
 GncDbiBackend<DbType::DBI_SQLITE>::convert_file(QofBook* book)
 {
     auto path = m_conversion_path;
+    auto lock_path = path + ".LCK";
+    XmlLockGuard guard(open_xml_lock(lock_path, true));
+    if (!guard.locked)
+    {
+        set_error(ERR_BACKEND_LOCKED);
+        return;
+    }
+    // Unlink while the guard still excludes a lock takeover.
+    struct RemoveLock {
+        const std::string& path;
+        ~RemoveLock() { g_unlink(path.c_str()); }
+    } removal{lock_path};
     g_autoptr(GFile) target = g_file_new_for_path(path.c_str());
     auto stage = path + ".tmp-XXXXXX";
     int fd = g_mkstemp(stage.data());

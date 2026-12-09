@@ -174,6 +174,35 @@ GncDbiSqlConnection::lock_database (bool break_lock)
 }
 
 bool
+GncDbiSqlConnection::reserve_for_save_as()
+{
+    auto mode = dbi_conn_query(m_conn, "PRAGMA locking_mode=EXCLUSIVE");
+    bool exclusive = mode && dbi_result_first_row(mode) &&
+                     g_strcmp0(dbi_result_get_string_idx(mode, 1), "exclusive") == 0;
+    if (mode) dbi_result_free(mode);
+    return exclusive;
+}
+
+bool
+GncDbiSqlConnection::resume_after_save_as()
+{
+    // The exclusive connection lock covers the gap between deleting and restoring gnclock.
+    if (!m_owns_lock)
+    {
+        if (!lock_database(false)) return false;
+        m_owns_lock = true;
+    }
+    auto mode = dbi_conn_query(m_conn, "PRAGMA locking_mode=NORMAL");
+    if (!mode) return false;
+    dbi_result_free(mode);
+    // SQLite releases its exclusive file lock on the next database access.
+    auto read = dbi_conn_query(m_conn, "SELECT count(*) FROM gnclock");
+    if (!read) return false;
+    dbi_result_free(read);
+    return true;
+}
+
+bool
 GncDbiSqlConnection::unlock_database()
 {
     if (!m_conn || !m_owns_lock)

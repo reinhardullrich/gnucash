@@ -281,9 +281,14 @@ void     qof_session_safe_save (QofSession *session,
  *    been written out before this, and so this routines wouldn't
  *    roll-back anything; it would just shut the connection.
  */
+void     qof_session_end  (QofSession *session);
+
+/** Reserve the source before writing a Save As destination. */
+gboolean qof_session_prepare_save_as(QofSession *session);
+/** Reinstate the source session after a destination write failure. */
+gboolean qof_session_cancel_save_as(QofSession *session);
 /** Release the backend lock before tearing down the UI. On failure keep the session for retry. */
 gboolean qof_session_prepare_close(QofSession *session);
-void     qof_session_end  (QofSession *session);
 
 /** @}
 */

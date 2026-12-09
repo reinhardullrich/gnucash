@@ -26,10 +26,15 @@
 #define OFX_IMPORT_H
 
 #include <gtk/gtk.h>
+#include <stdio.h>
+#include "qofbook.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** Apply complete records and return the first error, or NULL on success. */
+const char* gnc_replay_log(FILE* file, QofBook* book);
 
 /** The gnc_file_log_replay() routine will pop up a standard file
  *     selection dialogue asking the user to pick a log file to replay. If one

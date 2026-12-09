@@ -567,6 +567,46 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                 target.destroy()
                 source.destroy()
 
+    def test_save_as_source_reservation(self):
+        with self.saved_book() as (path, uri), closing(sqlite3.connect(path, timeout=0)) as reader:
+            with Session(uri) as session:
+                reader.execute("BEGIN")
+                reader.execute("SELECT * FROM accounts").fetchall()
+                session.book.get_root_account().lookup_by_name("A").SetDescription("pending")
+                self.assertFalse(core.qof_session_prepare_save_as(session.instance))
+                self.assertTrue(core.qof_book_session_not_saved(session.book.instance))
+                reader.rollback()
+                self.assertTrue(core.qof_session_prepare_save_as(session.instance))
+                with self.assertRaises(sqlite3.OperationalError):
+                    reader.execute("SELECT * FROM gnclock").fetchall()
+                self.assertTrue(core.qof_session_cancel_save_as(session.instance))
+                self.assertEqual(reader.execute("SELECT count(*) FROM gnclock").fetchone(), (1,))
+                session.save()
+            with Session(uri) as restored:
+                self.assertEqual(restored.book.get_root_account().lookup_by_name("A").GetDescription(), "pending")
+            self.assertEqual(reader.execute("SELECT count(*) FROM gnclock").fetchone(), (0,))
+
+    def test_conversion_respects_open_destination(self):
+        for old_type, new_type in (("xml", "sqlite3"), ("sqlite3", "xml")):
+            with self.subTest(old_type=old_type), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "target.gnucash"
+                uri = old_type + "://" + str(path)
+                with Session(uri, SessionOpenMode.SESSION_NEW_STORE) as initial:
+                    initial.book.get_root_account().SetDescription("original")
+                with Session(uri) as owner:
+                    copy = Session(new_type + "://" + str(path), SessionOpenMode.SESSION_NEW_OVERWRITE)
+                    try:
+                        copy.book.get_root_account().SetDescription("replacement")
+                        with self.assertRaises(GnuCashBackendException) as failed:
+                            copy.save()
+                        self.assertIn(core.ERR_BACKEND_LOCKED, failed.exception.errors)
+                    finally:
+                        copy.end()
+                        copy.destroy()
+                    owner.book.get_root_account().SetDescription("owner edit")
+                with Session(uri) as reopened:
+                    self.assertEqual(reopened.book.get_root_account().GetDescription(), "owner edit")
+
     def test_account_edit(self):
         self.exercise_retry("account")
 

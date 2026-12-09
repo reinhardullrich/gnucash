@@ -39,6 +39,7 @@
 (use-modules (gnucash qif-import qif-objects))
 (use-modules (gnucash qif-import qif-utils))
 (use-modules (gnucash qif-import qif-guess-map))
+(use-modules (srfi srfi-1))
 (use-modules (srfi srfi-13))
 (use-modules (ice-9 match))
 
@@ -264,7 +265,7 @@
   ;; This procedure does all the work. We'll define it, then call it safely.
   (define (private-convert)
     (let* ((old-root (gnc-get-current-root-account))
-           (new-root (xaccMallocAccount (gnc-get-current-book)))
+           (new-root #f)
            (gnc-acct-hash (make-hash-table 20))
            (sep (gnc-get-account-separator-string))
            (default-currency
@@ -300,6 +301,24 @@
       (if progress-dialog
           (gnc-progress-dialog-set-sub progress-dialog
                                       (G_ "Preparing to convert your QIF data")))
+
+      ;; A split total that balances before currency rounding must also balance on disk.
+      (for-each
+       (lambda (file)
+         (for-each
+          (lambda (xtn)
+            (when (and (qif-xtn:default-split xtn)
+                       (any (lambda (split)
+                              (not (integer? (* (qif-split:amount split)
+                                                (gnc-commodity-get-fraction default-currency)))))
+                            (qif-xtn:splits xtn)))
+              (let ((msg (G_ "A split amount cannot be represented in the selected currency.")))
+                (errorproc msg)
+                (throw 'split-amount msg))))
+          (qif-file:xtns file)))
+       qif-files-list)
+
+      (set! new-root (xaccMallocAccount (gnc-get-current-book)))
 
       ;; Build a list of all accounts to create for the import tree.
       ;; We need to iterate over the account, category, and payee/memo

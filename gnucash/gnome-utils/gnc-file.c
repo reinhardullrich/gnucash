@@ -1744,6 +1744,18 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
         gnc_keyring_set_password ( scheme, hostname, port,
                                    path, username, password );
 
+    if (!qof_session_prepare_save_as(session))
+    {
+        gnc_error_dialog(parent, "%s", _("GnuCash could not release the source database lock. "
+                                         "Close other database readers and try again."));
+        xaccLogDisable();
+        qof_session_destroy(new_session);
+        xaccLogEnable();
+        g_free(newfile);
+        save_in_progress--;
+        return;
+    }
+
     /* Prevent race condition between swapping the contents of the two
      * sessions, and actually installing the new session as the current
      * one. Any event callbacks that occur in this interval will have
@@ -1765,13 +1777,14 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
     gnc_unset_busy_cursor (NULL);
 
     io_err = qof_session_get_error( new_session );
-    if (ERR_BACKEND_NO_ERR != io_err || !gnc_file_release_lock(parent))
+    if (ERR_BACKEND_NO_ERR != io_err)
     {
         /* Well, poop. The save failed, so the new session is invalid and we
          * need to restore the old one.
          */
-        if (io_err != ERR_BACKEND_NO_ERR)
-            show_session_error (parent, io_err, newfile, GNC_FILE_DIALOG_SAVE);
+        if (!qof_session_cancel_save_as(session))
+            gnc_error_dialog(parent, "%s", _("Could not restore the source database lock."));
+        show_session_error (parent, io_err, newfile, GNC_FILE_DIALOG_SAVE);
         qof_event_suspend();
         qof_session_swap_data( new_session, session );
         qof_session_destroy( new_session );

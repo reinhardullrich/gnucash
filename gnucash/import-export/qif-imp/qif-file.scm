@@ -357,6 +357,10 @@
                                      (not-bad-numeric-string? value))
                                 (qif-split:set-amount! current-split value)))
 
+                           ((#\%)
+                            (when current-split
+                              (qif-split:set-percentage! current-split value)))
+
                            ;; ^ : end-of-record
                            ((#\^)
                             (if (null? (qif-xtn:splits current-xtn))
@@ -687,6 +691,7 @@
    (let ((error #f)
          (update-count 0)
          (all-ok #f)
+         (split-amounts-ok? #t)
          (date-formats '(m-d-y d-m-y y-m-d y-d-m))
          (chosen-date-format #f)
          (date-values-present? #f)
@@ -981,12 +986,20 @@
       ;; this one's a little tricky... it checks and sets all the
       ;; split amounts for the transaction together.
       (check-and-parse-field
-       qif-xtn:split-amounts qif-xtn:set-split-amounts! gnc-numeric-equal
+       qif-xtn:split-amounts
+       (lambda (xtn amounts)
+         (unless (qif-xtn:set-split-amounts! xtn amounts)
+           (set! split-amounts-ok? #f)
+           (add-error 'split-amounts
+                      (format #f (G_ "Missing or inconsistent split amounts for ‘~a’.")
+                              (or (qif-xtn:payee xtn) "")))))
+       gnc-numeric-equal
        qif-parse:check-number-formats '(decimal comma)
        qif-parse:parse-numbers/format (qif-file:xtns self)
        qif-parse:print-numbers
        'guess-on-ambiguity add-error 'split-amounts
        update-progress #f)
+      split-amounts-ok?
       (finish-sub)
 
       (finish-sub)

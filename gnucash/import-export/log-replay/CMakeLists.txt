@@ -42,5 +42,9 @@ install(TARGETS gnc-log-replay
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # No headers to install.
 
-set_dist_list(log_report_DIST CMakeLists.txt
+set(log_replay_test_INCLUDES ${CMAKE_BINARY_DIR}/common)
+set(log_replay_test_LIBS gnc-log-replay gtest)
+gnc_add_test(test-log-replay test-log-replay.cpp log_replay_test_INCLUDES log_replay_test_LIBS)
+
+set_dist_list(log_report_DIST CMakeLists.txt test-log-replay.cpp
         ${log_replay_SOURCES} ${log_replay_noinst_HEADERS})

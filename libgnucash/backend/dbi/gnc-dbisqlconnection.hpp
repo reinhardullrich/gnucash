@@ -88,6 +88,8 @@ public:
                                 const ColVec& info_vec) const noexcept;
     bool drop_indexes() noexcept;
     bool unlock_database();
+    bool reserve_for_save_as();
+    bool resume_after_save_as();
     int64_t data_version() const;
 
 private:

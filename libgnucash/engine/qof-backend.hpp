@@ -188,6 +188,8 @@ public:
  */
     virtual void session_begin(QofSession *session, const char* new_uri,
                                SessionOpenMode mode) = 0;
+    virtual bool prepare_save_as() { return true; }
+    virtual bool cancel_save_as() { return true; }
     virtual bool prepare_close() { return true; }
     virtual void session_end() = 0;
 /**
