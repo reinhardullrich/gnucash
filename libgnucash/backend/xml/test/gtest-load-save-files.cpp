@@ -49,6 +49,11 @@
 #include <unittest-support.h>
 
 #include "../gnc-backend-xml.h"
+#include "../gnc-xml-backend.hpp"
+#ifdef __linux__
+#include <sys/resource.h>
+#include <csignal>
+#endif
 #include "../io-gncxml-v2.h"
 
 #define GNC_LIB_NAME "gncmod-backend-xml"
@@ -72,6 +77,32 @@ static std::vector<unsigned char> read_file (std::string filename)
         return {};
     }
 }
+
+#if defined(__linux__) && GTEST_HAS_DEATH_TEST
+TEST(XmlBackup, RejectsPartialFinalBlock)
+{
+    auto dir = g_dir_make_tmp("gnucash-xml-copy-XXXXXX", nullptr);
+    ASSERT_NE(dir, nullptr);
+    const auto source = std::string{dir} + "/source";
+    const auto backup = std::string{dir} + "/backup";
+    const std::string content(1500, 'x');
+    ASSERT_TRUE(g_file_set_contents(source.c_str(), content.data(), content.size(), nullptr));
+    ASSERT_TRUE(gnc_xml_copy_backup(source, backup));
+    ASSERT_EQ(read_file(source), read_file(backup));
+    ASSERT_EQ(g_unlink(backup.c_str()), 0);
+    // The limit allows 76 bytes of the last 476-byte write.
+    struct rlimit limit{1100, 1100};
+    EXPECT_EXIT({
+        std::signal(SIGXFSZ, SIG_IGN);
+        if (setrlimit(RLIMIT_FSIZE, &limit) != 0) _exit(2);
+        _exit(gnc_xml_copy_backup(source, backup) ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+    EXPECT_FALSE(g_file_test(backup.c_str(), G_FILE_TEST_EXISTS));
+    g_unlink(source.c_str());
+    g_rmdir(dir);
+    g_free(dir);
+}
+#endif
 
 static bool
 compare_files (std::string filename1, std::string filename2)

@@ -237,9 +237,11 @@ QofSessionImpl::load (QofPercentageFunc percentage_func) noexcept
         (err != ERR_SQL_DB_TOO_NEW))
     {
         // Something failed, delete and restore new ones.
+        auto message = m_error_message;
         destroy_backend();
         qof_book_destroy (m_book);
         m_book = qof_book_new();
+        push_error(err, std::move(message));
         LEAVE ("error from backend %d", get_error ());
         return;
     }
@@ -335,6 +337,12 @@ void
 QofSessionImpl::end () noexcept
 {
     ENTER ("sess=%p uri=%s", this, m_uri.c_str ());
+    clear_error();
+    if (!qof_session_prepare_close(this))
+    {
+        push_error(m_backend->get_error(), m_backend->get_message());
+        return;
+    }
     if (m_backend != nullptr)
         m_backend->session_end();
     clear_error ();
@@ -551,9 +559,8 @@ QofSessionImpl::export_session (QofSessionImpl & real_session,
 
     m_backend->export_coa(real_book);
     auto err = m_backend->get_error();
-    if (err != ERR_BACKEND_NO_ERR)
-        return false;
-    return true;
+    push_error(err, m_backend->get_message());
+    return err == ERR_BACKEND_NO_ERR;
 }
 
 /* C Wrapper Functions */
@@ -644,6 +651,14 @@ qof_session_save_in_progress(const QofSession *session)
 {
     if (!session) return false;
     return session->is_saving ();
+}
+
+gboolean
+qof_session_prepare_close(QofSession* session)
+{
+    if (!session || !session->get_backend())
+        return TRUE;
+    return session->get_backend()->prepare_close();
 }
 
 void

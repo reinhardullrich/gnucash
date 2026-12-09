@@ -999,7 +999,7 @@ qof_commit_edit_part2(QofInstance *inst,
 
     /* See if there's a backend.  If there is, invoke it. */
     auto be = qof_book_get_backend(priv->book);
-    bool staged_error = false;
+    QofBackendError staged_error = ERR_BACKEND_NO_ERR;
     if (be)
     {
         QofBackendError errcode;
@@ -1013,11 +1013,12 @@ qof_commit_edit_part2(QofInstance *inst,
 
         be->commit(inst);
         errcode = be->get_error();
-        if (errcode == ERR_SQL_COMMIT_PENDING)
+        if (errcode == ERR_SQL_COMMIT_PENDING ||
+            (errcode == ERR_BACKEND_MODIFIED && be->has_deferred_full_save()))
         {
             // Complete the in-memory edit, including split updates and deletions.
-            // The SQL backend keeps the book dirty until the outer commit succeeds.
-            staged_error = true;
+            // Report the error after callbacks so the local edit survives for retry or Save As.
+            staged_error = errcode;
         }
         else if (errcode != ERR_BACKEND_NO_ERR)
         {
@@ -1042,10 +1043,10 @@ qof_commit_edit_part2(QofInstance *inst,
     else if (on_done)
         on_done(inst);
 
-    if (staged_error)
+    if (staged_error != ERR_BACKEND_NO_ERR)
     {
-        be->set_error(ERR_SQL_COMMIT_PENDING);
-        gnc_engine_signal_commit_error(ERR_SQL_COMMIT_PENDING);
+        be->set_error(staged_error);
+        gnc_engine_signal_commit_error(staged_error);
     }
     return TRUE;
 }

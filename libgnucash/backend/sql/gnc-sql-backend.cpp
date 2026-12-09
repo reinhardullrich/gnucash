@@ -100,6 +100,8 @@ GncSqlBackend::connect(GncSqlConnection *conn) noexcept
             m_conn->rollback_transaction();
         m_commit_pending = false;
         m_staged_edits.clear();
+        m_failed_edits.clear();
+        m_full_save_needed = false;
         delete m_conn;
     }
     finalize_version_info();
@@ -343,7 +345,7 @@ GncSqlBackend::load (QofBook* book, QofBackendLoadType loadType)
         obe->load_all (this);
     }
 
-    m_loading = FALSE;
+    m_loading = m_read_only; // Scrub a read-only book in memory.
     std::for_each(m_postload_commodities.begin(), m_postload_commodities.end(),
                  [](gnc_commodity* comm) {
                       gnc_commodity_begin_edit(comm);
@@ -358,11 +360,12 @@ GncSqlBackend::load (QofBook* book, QofBackendLoadType loadType)
     auto transactions = qof_book_get_collection (book, GNC_ID_TRANS);
     qof_collection_foreach(transactions, scrub_txn_callback, nullptr);
     xaccLogEnable();
+    m_loading = false;
 
     /* Mark the session as clean -- though it should never be marked
      * dirty with this backend
      */
-    if (!m_commit_pending)
+    if (!m_commit_pending && m_failed_edits.empty())
         qof_book_mark_session_saved (book);
     finish_progress();
 
@@ -497,38 +500,76 @@ GncSqlBackend::commit_for_save(QofBook* book)
 }
 
 void
+GncSqlBackend::finish_staged_edits(QofBook* book)
+{
+    for (const auto& [guid, type] : m_staged_edits)
+    {
+        auto collection = qof_book_get_collection(book, type.c_str());
+        qof_instance_mark_clean(qof_collection_lookup_entity(collection, &guid));
+    }
+    m_staged_edits.clear();
+}
+
+void
 GncSqlBackend::sync(QofBook* book)
 {
     g_return_if_fail (book != NULL);
     g_return_if_fail (m_conn != nullptr);
 
+    const bool retry = m_commit_pending || (!m_full_save_needed && !m_failed_edits.empty());
+    if (retry)
+        get_error(); // Clear the error from the previous attempt.
     if (m_commit_pending)
     {
-        get_error(); // Report the result of this retry.
         if (commit_for_save(book) != ERR_BACKEND_NO_ERR)
             return;
-        for (const auto& [guid, type] : m_staged_edits)
-        {
-            auto collection = qof_book_get_collection(book, type.c_str());
-            qof_instance_mark_clean(qof_collection_lookup_entity(collection, &guid));
-        }
-        m_staged_edits.clear();
+        finish_staged_edits(book);
         m_commit_pending = false;
+        m_full_save_needed = false;
         m_is_pristine_db = false;
+    }
+    if (retry)
+    {
+        while (!m_failed_edits.empty())
+        {
+            const auto& [guid, type] = *m_failed_edits.begin();
+            auto collection = qof_book_get_collection(book, type.c_str());
+            auto inst = qof_collection_lookup_entity(collection, &guid);
+            if (!inst)
+            {
+                set_error(ERR_BACKEND_SERVER_ERR);
+                return;
+            }
+            qof_instance_set_dirty(inst);
+            commit(inst);
+            if (check_error())
+                return;
+            qof_instance_mark_staged(inst);
+            qof_instance_mark_clean(inst);
+        }
         qof_book_mark_session_saved(book);
         return;
     }
-    reset_version_info();
+
     ENTER ("book=%p, sql_be->book=%p", book, m_book);
     update_progress(101.0);
 
     /* Create new tables */
     m_is_pristine_db = true;
+    const bool transactional_schema = m_conn->transactional_schema();
+    if (transactional_schema && !m_conn->begin_transaction())
+    {
+        m_is_pristine_db = false;
+        m_full_save_needed = true;
+        qof_book_mark_session_dirty(book);
+        return;
+    }
+    reset_version_info();
     create_tables();
 
     /* Save all contents */
     m_book = book;
-    auto is_ok = m_conn->begin_transaction();
+    auto is_ok = !check_error() && (transactional_schema || m_conn->begin_transaction());
 
     // FIXME: should write the set of commodities that are used
     // write_commodities(sql_be, book);
@@ -556,14 +597,24 @@ GncSqlBackend::sync(QofBook* book)
     if (is_ok)
     {
         for (auto entry : m_backend_registry)
-            std::get<1>(entry)->write (this);
+            if (!std::get<1>(entry)->write(this) || check_error())
+            {
+                is_ok = false;
+                break;
+            }
     }
     if (is_ok)
     {
         is_ok = commit_for_save(book) == ERR_BACKEND_NO_ERR;
     }
+    if (is_ok || m_commit_pending)
+    {
+        m_full_save_needed = false;
+        m_failed_edits.clear(); // All objects were written by the full save.
+    }
     if (is_ok)
     {
+        finish_staged_edits(book);
         m_is_pristine_db = false;
 
         /* Mark the session as clean -- though it shouldn't ever get
@@ -575,6 +626,9 @@ GncSqlBackend::sync(QofBook* book)
     {
         set_error (ERR_BACKEND_SERVER_ERR);
         m_conn->rollback_transaction ();
+        m_is_pristine_db = false;
+        m_full_save_needed = true;
+        qof_book_mark_session_dirty(book);
     }
     finish_progress();
     LEAVE ("book=%p", book);
@@ -614,6 +668,24 @@ GncSqlBackend::get_object_backend(const std::string& type) const noexcept
 }
 
 
+void
+GncSqlBackend::defer_full_save(QofInstance* inst)
+{
+    m_full_save_needed = true;
+    m_staged_edits.emplace(*qof_instance_get_guid(inst), inst->e_type);
+    qof_instance_mark_staged(inst);
+    qof_book_mark_session_dirty(m_book);
+}
+
+void
+GncSqlBackend::record_failed_edit(QofInstance* inst)
+{
+    m_failed_edits.emplace(*qof_instance_get_guid(inst), inst->e_type);
+    qof_instance_set_dirty(inst);
+    qof_book_mark_session_dirty(m_book);
+    set_error(ERR_BACKEND_SERVER_ERR);
+}
+
 /* Commit_edit handler - find the correct backend handler for this object
  * type and call its commit handler
  */
@@ -625,14 +697,6 @@ GncSqlBackend::commit (QofInstance* inst)
     gboolean is_infant;
 
     g_return_if_fail (inst != NULL);
-    g_return_if_fail (m_conn != nullptr);
-
-    if (qof_book_is_readonly(m_book))
-    {
-        set_error (ERR_BACKEND_READONLY);
-        (void)m_conn->rollback_transaction ();
-        return;
-    }
     /* During initial load where objects are being created, don't commit
     anything, but do mark the object as clean. */
     if (m_loading)
@@ -641,11 +705,24 @@ GncSqlBackend::commit (QofInstance* inst)
         return;
     }
 
+    if (m_read_only || qof_book_is_readonly(m_book))
+    {
+        set_error(ERR_BACKEND_READONLY);
+        return;
+    }
+    g_return_if_fail (m_conn != nullptr);
+
+    if (m_full_save_needed)
+    {
+        defer_full_save(inst);
+        return;
+    }
+
     // The engine has a PriceDB object but it isn't in the database
     if (strcmp (inst->e_type, "PriceDB") == 0)
     {
         qof_instance_mark_clean (inst);
-        if (!m_commit_pending)
+        if (!m_commit_pending && m_failed_edits.empty())
             qof_book_mark_session_saved (m_book);
         return;
     }
@@ -668,8 +745,18 @@ GncSqlBackend::commit (QofInstance* inst)
 
     if (!m_conn->begin_transaction ())
     {
+        record_failed_edit(inst);
         PERR ("begin_transaction failed\n");
         LEAVE ("Rolled back - database transaction begin error");
+        return;
+    }
+
+    // Check inside the transaction so the edit writes the snapshot we checked.
+    if (!database_unchanged())
+    {
+        m_conn->rollback_transaction();
+        defer_full_save(inst);
+        set_error(ERR_BACKEND_MODIFIED);
         return;
     }
 
@@ -684,18 +771,16 @@ GncSqlBackend::commit (QofInstance* inst)
         (void)m_conn->rollback_transaction ();
 
         // Don't let unknown items still mark the book as being dirty
-        if (!m_commit_pending)
+        if (!m_commit_pending && m_failed_edits.empty())
             qof_book_mark_session_saved(m_book);
         qof_instance_mark_clean (inst);
         LEAVE ("Rolled back - unknown object type");
         return;
     }
-    if (!is_ok)
+    if (!is_ok || check_error())
     {
-        // Error - roll it back
+        record_failed_edit(inst);
         (void)m_conn->rollback_transaction();
-
-        // This *should* leave things marked dirty
         LEAVE ("Rolled back - database error");
         return;
     }
@@ -703,16 +788,18 @@ GncSqlBackend::commit (QofInstance* inst)
     if (commit_for_save(m_book) == ERR_BACKEND_SERVER_ERR)
     {
         m_conn->rollback_transaction();
-        qof_instance_set_dirty(inst);
+        record_failed_edit(inst);
         return;
     }
+    m_failed_edits.erase(*qof_instance_get_guid(inst));
     if (m_commit_pending)
     {
         m_staged_edits.emplace(*qof_instance_get_guid(inst), inst->e_type);
         qof_instance_mark_staged(inst);
         return;
     }
-    qof_book_mark_session_saved(m_book);
+    if (m_failed_edits.empty())
+        qof_book_mark_session_saved(m_book);
     qof_instance_mark_clean (inst);
 
     LEAVE ("");

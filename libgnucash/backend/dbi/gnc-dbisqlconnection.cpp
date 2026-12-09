@@ -85,15 +85,14 @@ GncDbiSqlConnection::GncDbiSqlConnection (DbType type, QofBackend* qbe,
             make_dbi_provider<DbType::DBI_MYSQL>() :
             make_dbi_provider<DbType::DBI_PGSQL>()},
     m_conn_ok{true}, m_last_error{ERR_BACKEND_NO_ERR}, m_error_repeat{0},
-    m_retry{false}, m_sql_savepoint{0}, m_readonly{false}
+    m_retry{false}, m_sql_savepoint{0}, m_owns_lock{mode != SESSION_READ_ONLY}
 {
-    if (mode == SESSION_READ_ONLY)
-        m_readonly = true;
-    else if (!lock_database(mode == SESSION_BREAK_LOCK))
+    if (m_owns_lock && !lock_database(mode == SESSION_BREAK_LOCK))
         throw std::runtime_error("Failed to lock database!");
     if (!check_and_rollback_failed_save())
     {
         unlock_database();
+        m_qbe->set_error(ERR_BACKEND_DATA_CORRUPT);
         throw std::runtime_error("A failed safe-save was detected and rolling it back failed.");
     }
 }
@@ -173,70 +172,43 @@ GncDbiSqlConnection::lock_database (bool break_lock)
     return commit_transaction();
 }
 
-void
-GncDbiSqlConnection::unlock_database ()
+bool
+GncDbiSqlConnection::unlock_database()
 {
-    if (m_conn == nullptr) return;
-    if (m_readonly) return;
-    auto dbi_error{dbi_conn_error (m_conn, nullptr)};
-    g_return_if_fail (dbi_error == DBI_ERROR_NONE || dbi_error == DBI_ERROR_BADIDX);
-
-    auto tables = m_provider->get_table_list (m_conn, lock_table);
-    if (tables.empty())
+    if (!m_conn || !m_owns_lock)
+        return true;
+    char hostname[GNC_HOST_NAME_MAX + 1]{};
+    gethostname(hostname, GNC_HOST_NAME_MAX);
+    const auto host = quote_string(hostname);
+    // In autocommit mode success includes the final commit of the DELETE.
+    auto result = dbi_conn_queryf(m_conn, "DELETE FROM %s WHERE Hostname = %s AND PID = %d",
+                                  lock_table.c_str(), host.c_str(), (int)GETPID());
+    if (!result)
     {
-        PWARN ("No lock table in database, so not unlocking it.");
-        return;
+        m_qbe->set_error(ERR_BACKEND_SERVER_ERR);
+        return false;
     }
-    if (begin_transaction())
-    {
-        /* Delete the entry if it's our hostname and PID */
-        char hostname[ GNC_HOST_NAME_MAX + 1 ];
+    dbi_result_free(result);
+    m_owns_lock = false;
+    return true;
+}
 
-        memset (hostname, 0, sizeof (hostname));
-        gethostname (hostname, GNC_HOST_NAME_MAX);
-        auto result = dbi_conn_queryf (m_conn,
-                                       "SELECT * FROM %s WHERE Hostname = '%s' "
-                                       "AND PID = '%d'", lock_table.c_str(),
-                                       hostname,
-                                       (int)GETPID ());
-        if (result && dbi_result_get_numrows (result))
-        {
-            if (result)
-            {
-                dbi_result_free (result);
-                result = nullptr;
-            }
-            result = dbi_conn_queryf (m_conn, "DELETE FROM %s",
-                                      lock_table.c_str());
-            if (!result)
-            {
-                PERR ("Failed to delete the lock entry");
-                m_qbe->set_error (ERR_BACKEND_SERVER_ERR);
-                rollback_transaction();
-                return;
-            }
-            else
-            {
-                dbi_result_free (result);
-                result = nullptr;
-            }
-            commit_transaction();
-            return;
-        }
-        if (result)
-            dbi_result_free (result);
-        rollback_transaction();
-        PWARN ("There was no lock entry in the Lock table");
-        return;
-    }
-    PWARN ("Unable to get a lock on LOCK, so failed to clear the lock entry.");
-    m_qbe->set_error (ERR_BACKEND_SERVER_ERR);
+int64_t
+GncDbiSqlConnection::data_version() const
+{
+    auto result = dbi_conn_query(m_conn, "PRAGMA data_version");
+    if (!result)
+        return -1;
+    auto version = dbi_result_first_row(result) ?
+        dbi_result_get_as_longlong_idx(result, 1) : -1;
+    dbi_result_free(result);
+    return version;
 }
 
 bool
 GncDbiSqlConnection::check_and_rollback_failed_save()
 {
-    auto backup_tables = m_provider->get_table_list(m_conn, "%back");
+    auto backup_tables = m_provider->get_table_list(m_conn, "%_back");
     if (backup_tables.empty())
         return true;
     auto merge_tables = m_provider->get_table_list(m_conn, "%_merge");
@@ -248,7 +220,14 @@ GncDbiSqlConnection::check_and_rollback_failed_save()
              "by hand or restore from a good backup.");
         return false;
     }
-    return table_operation(recover);
+    if (m_type != DbType::DBI_SQLITE)
+        return table_operation(recover);
+    if (!m_owns_lock || !begin_transaction())
+        return false;
+    if (table_operation(recover) && commit_transaction())
+        return true;
+    rollback_transaction();
+    return false;
 }
 
 GncDbiSqlConnection::~GncDbiSqlConnection()
@@ -300,7 +279,7 @@ GncDbiSqlConnection::execute_nonselect_statement (const GncSqlStatementPtr& stmt
         result = dbi_conn_query (m_conn, stmt->to_sql());
     }
     while (m_retry);
-    if (result == nullptr && m_last_error)
+    if (!result && (m_type == DbType::DBI_SQLITE || m_last_error))
     {
         PERR ("Error executing SQL %s\n", stmt->to_sql());
         if(m_last_error)
@@ -638,6 +617,15 @@ bool
 GncDbiSqlConnection::merge_tables(const std::string& table,
                                   const std::string& other)
 {
+    if (m_type == DbType::DBI_SQLITE)
+    {
+        const auto live = quote_string(table);
+        const auto backup = quote_string(other);
+        auto missing = "INSERT OR ABORT INTO " + live + " SELECT * FROM " + backup +
+                       " EXCEPT SELECT * FROM " + live;
+        return execute_nonselect_statement(create_statement_from_sql(missing)) >= 0 &&
+               drop_table(other);
+    }
     auto merge_table = table + "_merge";
     std::string sql = "CREATE TABLE " + merge_table + " AS SELECT * FROM " +
         table + " UNION SELECT * FROM " + other;
@@ -712,7 +700,7 @@ GncDbiSqlConnection::table_operation(TableOpType op) noexcept
     case drop_backup:
         for (auto table : backup_tables)
         {
-            auto data_table = table.substr(0, table.find("_back"));
+            auto data_table = table.substr(0, table.size() - 5);
             if (std::find(data_tables.begin(), data_tables.end(),
                           data_table) != data_tables.end())
             {
@@ -725,7 +713,7 @@ GncDbiSqlConnection::table_operation(TableOpType op) noexcept
     case rollback:
         for (auto table : backup_tables)
         {
-            auto data_table = table.substr(0, table.find("_back"));
+            auto data_table = table.substr(0, table.size() - 5);
             if (std::find(data_tables.begin(), data_tables.end(),
                           data_table) != data_tables.end())
                 drop_table(data_table); /* Other table exists, OK. */
@@ -735,7 +723,7 @@ GncDbiSqlConnection::table_operation(TableOpType op) noexcept
     case recover:
         for (auto table : backup_tables)
         {
-            auto data_table = table.substr(0, table.find("_back"));
+            auto data_table = table.substr(0, table.size() - 5);
             if (std::find(data_tables.begin(), data_tables.end(),
                           data_table) != data_tables.end())
             {

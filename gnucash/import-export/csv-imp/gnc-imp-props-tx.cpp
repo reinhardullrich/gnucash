@@ -44,10 +44,10 @@
 
 #include <boost/locale.hpp>
 #include <boost/regex.hpp>
-#include <boost/regex/icu.hpp>
+#include "gnc-locale-utils.h"
 #include <gnc-locale-utils.hpp>
 #include "gnc-imp-props-tx.hpp"
-#include <ctre.hpp>
+#include <cstring>
 
 namespace bl = boost::locale;
 
@@ -135,38 +135,83 @@ GncNumeric parse_monetary (const std::string &str, int currency_format)
     if (str.empty())
         return GncNumeric{};
 
-    /* Strings otherwise containing no digits will be considered invalid */
-    static constexpr ctll::fixed_string digit_re{"[0-9]"};
-    if(!ctre::search<digit_re>(str))
-        throw std::invalid_argument (_("Value doesn't appear to contain a valid number."));
-
-    static const auto expr = boost::make_u32regex("[[:Sc:][:blank:]]|--");
-    std::string str_no_symbols;
-    boost::u32regex_replace(icu::UnicodeString::fromUTF8(str), expr, "").toUTF8String(str_no_symbols);
-
-    /* Convert based on user chosen currency format */
-    gnc_numeric val = gnc_numeric_zero();
-    char *endptr;
-    switch (currency_format)
+    auto invalid = [] { return std::invalid_argument(
+        _("Value can't be parsed into a number using the selected currency format.")); };
+    if (currency_format < 0 || currency_format > 2 ||
+        !g_utf8_validate(str.data(), str.size(), nullptr))
+        throw invalid();
+    auto lc = gnc_localeconv();
+    auto decimal = currency_format == 0 ? g_utf8_get_char(lc->mon_decimal_point) :
+        static_cast<gunichar>(currency_format == 1 ? '.' : ',');
+    auto group = currency_format == 0 ? g_utf8_get_char(lc->mon_thousands_sep) :
+        static_cast<gunichar>(currency_format == 1 ? ',' : '.');
+    std::string number;
+    for (auto p = str.data(); p != str.data() + str.size(); p = g_utf8_next_char(p))
     {
-    case 0:
-        /* Currency locale */
-        if (!(xaccParseAmountImport (str_no_symbols.c_str(), TRUE, &val, &endptr, TRUE)))
-            throw std::invalid_argument (_("Value can't be parsed into a number using the selected currency format."));
-        break;
-    case 1:
-        /* Currency decimal period */
-        if (!(xaccParseAmountExtImport (str_no_symbols.c_str(), TRUE, '-', '.', ',', "$+", &val, &endptr)))
-            throw std::invalid_argument (_("Value can't be parsed into a number using the selected currency format."));
-        break;
-    case 2:
-        /* Currency decimal comma */
-        if (!(xaccParseAmountExtImport (str_no_symbols.c_str(), TRUE, '-', ',', '.', "$+", &val, &endptr)))
-            throw std::invalid_argument (_("Value can't be parsed into a number using the selected currency format."));
-        break;
+        auto c = g_utf8_get_char(p);
+        if (g_unichar_isdigit(c))
+            number += '0' + g_unichar_digit_value(c);
+        else if (c == decimal)
+            number += '.';
+        else if (g_unichar_isspace(c))
+            number += ' ';
+        else if (c == group)
+            number += ',';
+        else if (g_unichar_type(c) == G_UNICODE_CURRENCY_SYMBOL)
+            number += '$';
+        else if (currency_format == 0 && c == g_utf8_get_char(lc->negative_sign))
+            number += '-';
+        else if (currency_format == 0 && c == g_utf8_get_char(lc->positive_sign))
+            number += '+';
+        else if (c < 128 && strchr("+-eE()", c))
+            number += static_cast<char>(c);
+        else
+            throw invalid();
     }
 
-    return GncNumeric(val);
+    // Consume the whole field, including optional accounting parentheses or a sign.
+    static const boost::regex field(
+        R"( *\$? *(\()? *(--|[-+])? *\$? *)"                       // Prefix and sign
+        R"(((?:[0-9]+(?:[ ,][0-9]+)*(?:\.[0-9]*)?|\.[0-9]+)))"  // Mantissa
+        R"(([eE][+-]?[0-9]+)? *\$? *(\))? *\$? *)");              // Exponent and suffix
+    boost::smatch match;
+    if (!boost::regex_match(number, match, field) || match[1].matched != match[5].matched ||
+        (match[1].matched && match[2].matched))
+        throw invalid();
+    auto magnitude = match[3].str();
+    auto grouping = currency_format == 0 ? lc->mon_grouping : "\3";
+    auto end = magnitude.find('.');
+    if (end == std::string::npos)
+        end = magnitude.size();
+    auto separator = magnitude.find_last_of(" ,");
+    while (separator != std::string::npos)
+    {
+        if (end - separator - 1 != static_cast<unsigned char>(*grouping))
+            throw invalid();
+        if (grouping[1])
+            ++grouping;
+        end = separator;
+        separator = magnitude.find_last_of(" ,", end - 1);
+        if (separator == std::string::npos && end > static_cast<unsigned char>(*grouping))
+            throw invalid();
+    }
+    magnitude.erase(std::remove_if(magnitude.begin(), magnitude.end(),
+        [](char c) { return c == ',' || c == ' '; }), magnitude.end());
+    if (magnitude.back() == '.')
+        magnitude.pop_back();
+    auto sign = (match[1].matched || match[2] == "-") ? "-" : "";
+    try
+    {
+        return GncNumeric(sign + magnitude + match[4].str());
+    }
+    catch (const std::overflow_error&)
+    {
+        throw invalid();
+    }
+    catch (const std::out_of_range&)
+    {
+        throw invalid();
+    }
 }
 
 static char parse_reconciled (const std::string& reconcile)

@@ -255,6 +255,21 @@ TEST_F(GncQuotesTest, comvec_fetch)
     EXPECT_EQ(2u, gnc_pricedb_get_num_prices(pricedb));
 }
 
+TEST_F(GncQuotesTest, grouped_scientific_price)
+{
+    StrVec response{R"({"alphavantage":{"HPE":{"date":"09/01/2022","last":"1'234,50e-2","currency":"USD","success":1}}})"};
+    auto table = gnc_commodity_table_get_table(m_book);
+    auto hpe = gnc_commodity_table_lookup(table, "NYSE", "HPE");
+    auto usd = gnc_commodity_table_lookup(table, "ISO4217", "USD");
+    GncQuotesImpl quotes(m_book, std::make_unique<GncMockQuoteSource>(std::move(response), StrVec{}));
+    quotes.fetch(hpe);
+    ASSERT_TRUE(quotes.failures().empty());
+    auto price = gnc_pricedb_lookup_latest(gnc_pricedb_get_db(m_book), hpe, usd);
+    ASSERT_NE(nullptr, price);
+    EXPECT_TRUE(gnc_numeric_equal(GncNumeric{2469, 200}, gnc_price_get_value(price)));
+    gnc_price_unref(price);
+}
+
 TEST_F(GncQuotesTest, fetch_one_commodity)
 {
      StrVec quote_vec{

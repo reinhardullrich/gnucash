@@ -168,6 +168,7 @@ gboolean gnc_file_open_file (GtkWindow *parent,
                              const char *filename,
                              gboolean open_readonly);
 
+gboolean gnc_file_release_lock(GtkWindow *parent);
 gboolean gnc_file_query_save (GtkWindow *parent, gboolean can_cancel);
 
 void gnc_file_quit (void);

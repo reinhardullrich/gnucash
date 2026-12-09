@@ -23,6 +23,9 @@
 #include <string>
 #include <qof-backend.hpp>
 
+// Copy without overwriting an existing backup.
+bool gnc_xml_copy_backup(const std::string& source, const std::string& destination);
+
 class GncXmlBackend : public QofBackend
 {
 public:

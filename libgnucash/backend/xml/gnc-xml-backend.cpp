@@ -343,15 +343,46 @@ GncXmlBackend::save_may_clobber_data()
 void
 GncXmlBackend::export_coa(QofBook* book)
 {
-    auto out = g_fopen(m_fullpath.c_str(), "w");
-    if (out == NULL)
+    auto temporary = m_fullpath + ".tmp-XXXXXX";
+    int fd = g_mkstemp(temporary.data());
+    if (fd < 0)
     {
         set_error(ERR_FILEIO_WRITE_ERROR);
-        set_message(strerror(errno));
+        set_message(g_strerror(errno));
         return;
     }
-    gnc_book_write_accounts_to_xml_filehandle_v2(this, book, out);
-    fclose(out);
+    int error = 0;
+    auto out = fdopen(fd, "wb");
+    if (out)
+    {
+        errno = 0;
+        if (!gnc_book_write_accounts_to_xml_filehandle_v2(this, book, out) || ferror(out))
+            error = errno ? errno : EIO;
+        if (fclose(out) != 0 && !error)
+            error = errno;
+    }
+    else
+    {
+        error = errno;
+        close(fd);
+    }
+
+    GStatBuf original;
+    if (!error && g_stat(m_fullpath.c_str(), &original) == 0)
+    {
+        if (!S_ISREG(original.st_mode))
+            error = EINVAL;
+        else if (g_chmod(temporary.c_str(), original.st_mode & 0777) != 0)
+            error = errno;
+    }
+    if (!error && g_rename(temporary.c_str(), m_fullpath.c_str()) != 0)
+        error = errno;
+    if (error)
+    {
+        g_unlink(temporary.c_str());
+        set_error(ERR_FILEIO_WRITE_ERROR);
+        set_message(g_strerror(error));
+    }
 }
 
 bool
@@ -455,33 +486,11 @@ GncXmlBackend::write_to_file (bool make_backup)
             }
 #endif
         }
-        if (g_unlink (m_fullpath.c_str()) != 0 && errno != ENOENT)
-        {
-            set_error(ERR_BACKEND_READONLY);
-            PWARN ("unable to unlink filename %s: %s",
-                   m_fullpath.empty() ? "(null)" : m_fullpath.c_str(),
-                   g_strerror (errno) ? g_strerror (errno) : "");
-            g_free (tmp_name);
-            LEAVE ("");
-            return FALSE;
-        }
-        if (!link_or_make_backup (tmp_name, m_fullpath))
-        {
-            set_error(ERR_FILEIO_BACKUP_ERROR);
-            std::string msg{"Failed to make backup file "};
-            set_message(msg + (m_fullpath.empty() ? "NULL" : m_fullpath));
-            g_free (tmp_name);
-            LEAVE ("");
-            return FALSE;
-        }
-        if (g_unlink (tmp_name) != 0)
+        if (g_rename(tmp_name, m_fullpath.c_str()) != 0)
         {
             set_error(ERR_BACKEND_PERM);
-            PWARN ("unable to unlink temp filename %s: %s",
-                   tmp_name ? tmp_name : "(null)",
-                   g_strerror (errno) ? g_strerror (errno) : "");
-            g_free (tmp_name);
-            LEAVE ("");
+            PWARN("Unable to replace %s: %s", m_fullpath.c_str(), g_strerror(errno));
+            g_free(tmp_name);
             return FALSE;
         }
         g_free (tmp_name);
@@ -532,8 +541,8 @@ GncXmlBackend::write_to_file (bool make_backup)
     return TRUE;
 }
 
-static bool
-copy_file (const std::string& orig, const std::string& bkup)
+bool
+gnc_xml_copy_backup (const std::string& orig, const std::string& bkup)
 {
     constexpr size_t buf_size = 1024;
     char buf[buf_size];
@@ -559,33 +568,38 @@ copy_file (const std::string& orig, const std::string& bkup)
         return FALSE;
     }
 
-    do
+    bool ok = true;
+    while (ok)
     {
-        count_read = read (orig_fd, buf, buf_size);
-        if (count_read == -1 && errno != EINTR)
+        count_read = read(orig_fd, buf, buf_size);
+        if (count_read < 0 && errno == EINTR)
+            continue;
+        if (count_read <= 0)
         {
-            close (orig_fd);
-            close (bkup_fd);
-            return FALSE;
+            ok = count_read == 0;
+            break;
         }
-
-        if (count_read > 0)
+        for (ssize_t offset = 0; offset < count_read; offset += count_write)
         {
-            count_write = write (bkup_fd, buf, count_read);
-            if (count_write == -1)
+            count_write = write(bkup_fd, buf + offset, count_read - offset);
+            if (count_write < 0 && errno == EINTR)
             {
-                close (orig_fd);
-                close (bkup_fd);
-                return FALSE;
+                count_write = 0;
+                continue;
+            }
+            if (count_write <= 0)
+            {
+                ok = false;
+                break;
             }
         }
     }
-    while (count_read > 0);
-
-    close (orig_fd);
-    close (bkup_fd);
-
-    return TRUE;
+    close(orig_fd);
+    if (close(bkup_fd) != 0)
+        ok = false;
+    if (!ok)
+        g_unlink(bkup.c_str());
+    return ok;
 }
 
 bool
@@ -616,7 +630,7 @@ GncXmlBackend::link_or_make_backup (const std::string& orig,
            )
 #endif
         {
-            copy_success = copy_file (orig.c_str(), bkup);
+            copy_success = gnc_xml_copy_backup(orig, bkup);
         }
 
         if (!copy_success)

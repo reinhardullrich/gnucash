@@ -180,6 +180,11 @@ GncSqlBookBackend::load_all (GncSqlBackend* sql_be)
          */
         if (row == result->end())
         {
+            if (sql_be->read_only_session())
+            {
+                sql_be->set_error(ERR_SQL_MISSING_DATA);
+                return;
+            }
             sql_be->set_loading(false);
             commit (sql_be, QOF_INSTANCE (sql_be->book()));
             sql_be->set_loading(true);

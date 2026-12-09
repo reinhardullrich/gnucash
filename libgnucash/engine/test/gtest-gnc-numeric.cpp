@@ -241,15 +241,26 @@ TEST(gncnumeric_constructors, test_string_constructor)
     GncNumeric big_denom(".123456789012345678");
     EXPECT_EQ(123456789012345678, big_denom.num());
     EXPECT_EQ(1000000000000000000, big_denom.denom());
-    GncNumeric too_big_denom(".1234567890123456789");
-    EXPECT_EQ(123456789012345678, too_big_denom.num());
-    EXPECT_EQ(1000000000000000000, too_big_denom.denom());
-    GncNumeric too_big_with_integer("1.1234567890123456789");
-    EXPECT_EQ(1123456789012345678, too_big_with_integer.num());
-    EXPECT_EQ(1000000000000000000, too_big_with_integer.denom());
-    GncNumeric neg_too_big_with_integer("-1.12345678901234567890");
-    EXPECT_EQ(-1123456789012345678, neg_too_big_with_integer.num());
-    EXPECT_EQ(1000000000000000000, neg_too_big_with_integer.denom());
+    EXPECT_THROW(GncNumeric(".1234567890123456789"), std::overflow_error);
+    EXPECT_THROW(GncNumeric("1.1234567890123456789"), std::overflow_error);
+    EXPECT_THROW(GncNumeric("-1.12345678901234567890"), std::overflow_error);
+    EXPECT_EQ(GncNumeric(1, 1000), GncNumeric("0.100000000000000000e-2"));
+    EXPECT_EQ(GncNumeric(-1, 1000), GncNumeric("-0.100000000000000000e-2"));
+    EXPECT_EQ(GncNumeric(125), GncNumeric("1.25E+2"));
+    EXPECT_EQ(GncNumeric(1, INT64_C(1152921504606846976)),
+              GncNumeric("0.000000000000000000867361737988403547205962240695953369140625"));
+    EXPECT_THROW(GncNumeric("1000E16"), std::overflow_error);
+    for (auto text : {"1 234,50e-2", "1'234,50e-2", "1 234,50e-2",
+                      "1.234,50e-2", "1,234.50e-2"})
+        EXPECT_EQ(GncNumeric(2469, 200), GncNumeric(text)) << text;
+    EXPECT_EQ(GncNumeric(-2469, 200), GncNumeric("-1'234,50e-2"));
+    EXPECT_EQ(GncNumeric(2469, 2), GncNumeric("1'234,50"));
+    EXPECT_EQ(GncNumeric(123456), GncNumeric("0x1e240"));
+    EXPECT_EQ(GncNumeric(50), GncNumeric(",5e2"));
+    EXPECT_EQ(GncNumeric(-50), GncNumeric("-,5e2"));
+    EXPECT_EQ(GncNumeric(12300), GncNumeric("123.e2"));
+    for (auto text : {".e2", ",,5e2", "1 23,50e-2", "1'23,50e-2", "1,23.50e-2", "1e2e3", "1.2e"})
+        EXPECT_THROW(GncNumeric{text}, std::invalid_argument) << text;
 }
 
 TEST(gncnumeric_output, string_output)

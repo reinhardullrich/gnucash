@@ -186,8 +186,8 @@ GncSqlPriceBackend::commit (GncSqlBackend* sql_be, QofInstance* inst)
     if (op != OP_DB_DELETE)
     {
         /* Ensure commodity and currency are in the db */
-        (void)sql_be->save_commodity(gnc_price_get_commodity(pPrice));
-        is_ok = sql_be->save_commodity(gnc_price_get_currency(pPrice));
+        is_ok = sql_be->save_commodity(gnc_price_get_commodity(pPrice)) &&
+                sql_be->save_commodity(gnc_price_get_currency(pPrice));
     }
 
     if (is_ok)

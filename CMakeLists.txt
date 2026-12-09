@@ -514,6 +514,7 @@ find_library (LIBDBI_DRIVERS
   PATHS ${GNC_DBD_DIR}
   DOC "Libdbi Drivers Directory")
 if (WITH_SQL)
+  find_package(SQLite3 REQUIRED)
   if (NOT LIBDBI_INCLUDE_PATH)
     message (SEND_ERROR "Include file <dbi/dbi.h> was not found - did you install libdbi0-dev or libdbi-dev?")
   endif()

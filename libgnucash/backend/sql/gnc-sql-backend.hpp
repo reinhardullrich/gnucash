@@ -90,6 +90,7 @@ public:
      * @param inst Object being edited
      */
     void commit(QofInstance*) override;
+    bool has_deferred_full_save() const noexcept override { return m_full_save_needed; }
     /**
      * Object editing has been cancelled.
      *
@@ -235,6 +236,7 @@ public:
     bool save_commodity(gnc_commodity* comm) noexcept;
     QofBook* book() const noexcept { return m_book; }
     void set_loading(bool loading) noexcept { m_loading = loading; }
+    bool read_only_session() const noexcept { return m_read_only; }
     bool pristine() const noexcept { return m_is_pristine_db; }
     void update_progress(double pct) const noexcept;
     void finish_progress() const noexcept;
@@ -242,8 +244,15 @@ public:
 protected:
     QofBackendError commit_for_save(QofBook*);
     bool m_commit_pending{false};
+    bool m_full_save_needed{false};
+    bool has_failed_edits() const { return !m_failed_edits.empty(); }
+    void finish_staged_edits(QofBook*);
+    void defer_full_save(QofInstance*);
+    virtual bool database_unchanged() const { return true; }
+    virtual void record_failed_edit(QofInstance*);
     GncSqlConnection* m_conn = nullptr;  /**< SQL connection */
     QofBook* m_book = nullptr;           /**< The primary, main open book */
+    bool m_read_only{false};
     bool m_loading;        /**< We are performing an initial load */
     bool m_in_query;       /**< We are processing a query */
     bool m_is_pristine_db; /**< Are we saving to a new pristine db? */
@@ -257,6 +266,8 @@ private:
     };
     // Edits can delete instances before the enclosing SQLite transaction commits.
     std::map<GncGUID, std::string, GuidLess> m_staged_edits;
+    std::map<GncGUID, std::string, GuidLess> m_failed_edits;
+
     bool write_account_tree(Account*);
     bool write_accounts();
     bool write_transactions();

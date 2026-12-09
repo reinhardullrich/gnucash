@@ -16,6 +16,7 @@ set(BACKEND_DBI_TEST_LIBS
   test-core
   ${Boost_REGEX_LIBRARY}
   ${LIBDBI_LIBRARY}
+  SQLite::SQLite3
   $<$<BOOL:${WIN32}>:${WINSOCK_LIB}>
   $<$<BOOL:${WIN32}>:${WS2_LIB}>
 )

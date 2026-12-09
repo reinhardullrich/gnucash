@@ -75,6 +75,7 @@ public:
     virtual bool rollback_transaction () noexcept = 0;
     /** Returns TRUE if successful, FALSE if error */
     virtual bool commit_transaction () noexcept = 0;
+    virtual bool transactional_schema() const noexcept { return false; }
     virtual bool can_retry_commit () const noexcept { return false; }
     /** Returns TRUE if successful, FALSE if error */
     virtual bool create_table (const std::string&, const ColVec&)

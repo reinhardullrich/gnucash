@@ -34,6 +34,7 @@
 (use-modules (gnucash app-utils))
 (use-modules (gnucash report))
 (use-modules (srfi srfi-1))
+(use-modules ((srfi srfi-19) #:prefix calendar:))
 
 (define reportname (N_ "Average Balance"))
 
@@ -138,6 +139,21 @@
         (G_ "Loss") (G_ "Profit") ))
 
 
+;; Enumerate calendar dates. Convert to timestamps only for the engine's
+;; balance lookup, so a change of UTC offset cannot add or omit a sample.
+(define (daily-closing-times start end)
+  (define (day-number time)
+    (let ((tm (gnc-localtime time)))
+      (calendar:date->julian-day
+       (calendar:make-date 0 0 0 12 (tm:mday tm) (1+ (tm:mon tm))
+                           (+ 1900 (tm:year tm)) 0))))
+  (define (day-close number)
+    (let ((date (calendar:julian-day->date number 0)))
+      (gnc-dmy2time64-end (calendar:date-day date) (calendar:date-month date)
+                          (calendar:date-year date))))
+  (let ((first (day-number start)) (last (day-number end)))
+    (map day-close (iota (1+ (abs (- last first))) (min first last)))))
+
 (define (analyze-splits splits balances daily-dates interval-dates
                         internal-included exchange-fn report-currency)
   ;; this is a tight loop. start with: daily-balances & daily-dates,
@@ -150,8 +166,8 @@
              (interval-amts '())
              (splits splits)
              (work-done 0)
-             (daily-balances (cdr balances))
-             (daily-dates (cdr daily-dates))
+             (daily-balances balances)
+             (daily-dates daily-dates)
              (interval-start (car interval-dates))
              (interval-dates (cdr interval-dates)))
 
@@ -343,7 +359,7 @@
           (gnc:report-percent-done 40)
 
           (let* ((splits (qof-query-run query))
-                 (daily-dates (gnc:make-date-list begindate enddate DayDelta))
+                 (daily-dates (daily-closing-times begindate enddate))
                  (interval-dates (gnc:make-date-list begindate enddate stepsize))
 
                  ;; for accounts-balances generation

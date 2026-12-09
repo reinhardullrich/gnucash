@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <sstream>
 #include <boost/regex.hpp>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <boost/regex/icu.hpp>
 #include <boost/locale/encoding_utf.hpp>
 
@@ -166,44 +167,45 @@ numeric_from_decimal_match(const std::string& integer, const std::string& decima
     return std::make_pair(n, d);
 }
 
-static std::pair<GncInt128, GncInt128>
-numeric_from_scientific_match(smatch &m)
+// A terminating decimal in lowest terms has a denominator of the form
+// 2^a * 5^b. A positive int64 denominator permits at most 62 decimal places.
+static std::pair<int64_t, int64_t>
+exact_decimal(const std::string& integer, const std::string& fraction, int64_t exponent)
 {
-    int exp{m[4].matched ? stoi(m[4].str()) : 0};
-    auto neg_exp{exp < 0};
-    exp = neg_exp ? -exp : exp;
-    if (exp >= max_leg_digits)
+    using boost::multiprecision::cpp_int;
+    std::string digits = integer + fraction;
+    const bool negative = !integer.empty() && integer.front() == '-';
+    const auto first = digits.find_first_not_of("-0");
+    if (first == std::string::npos)
+        return {0, 1};
+    digits.erase(0, first);
+    auto scale = static_cast<int64_t>(fraction.size()) - exponent;
+    // Preserve the supplied denominator when both parts fit.
+    if (scale > 18 || digits.size() > 19)
     {
-        std::ostringstream errmsg;
-        errmsg << "Exponent " << m[3].str() << " in match " << m[0].str()
-               << " exceeds range that GnuCash can parse.";
-        throw std::overflow_error(errmsg.str());
+        const auto zeros = digits.size() - digits.find_last_not_of('0') - 1;
+        const auto trim = std::min<int64_t>(zeros, std::max<int64_t>(0, scale));
+        digits.resize(digits.size() - trim);
+        scale -= trim;
     }
-
-    GncInt128 num, denom;
-    auto mult = powten(exp);
-
-    if (m[1].matched)
+    if (scale > 62 || scale < -18 || digits.size() > static_cast<size_t>(19 + std::max<int64_t>(scale, 0)))
+        throw std::overflow_error("Decimal is outside the exact GncNumeric range.");
+    cpp_int num{digits}, den{1};
+    if (negative)
+        num = -num;
+    for (; scale < 0; ++scale)
+        num *= 10;
+    for (; scale > 0; --scale)
+        den *= 10;
+    if (num > INT64_MAX || num < INT64_MIN || den > INT64_MAX)
     {
-        denom = neg_exp ? mult : 1;
-        num = neg_exp ? stoll(m[1].str()) : mult * stoll(m[1].str());
+        cpp_int common = gcd(num, den);
+        num /= common;
+        den /= common;
     }
-    else
-    {
-        auto [d_num, d_denom] = numeric_from_decimal_match(m[2].str(), m[3].str());
-
-        if (neg_exp || d_denom > mult)
-        {
-            num = d_num;
-            denom = neg_exp ? d_denom * mult : d_denom / mult;
-        }
-        else
-        {
-            num = d_num * mult / d_denom;
-            denom = 1;
-        }
-    }
-    return std::make_pair(num, denom);
+    if (num > INT64_MAX || num < INT64_MIN || den > INT64_MAX)
+        throw std::overflow_error("Decimal is outside the exact GncNumeric range.");
+    return {num.convert_to<int64_t>(), den.convert_to<int64_t>()};
 }
 
 static std::optional<gnc_numeric>
@@ -267,12 +269,16 @@ GncNumeric::GncNumeric(const std::string &str, bool autoround) {
     static const regex hex_rational(begin + hex_frag + slash + hex_frag + end);
     static const regex hex_over_num(begin + hex_frag + slash + unsigned_int + end);
     static const regex num_over_hex(begin + opt_signed_int + slash + hex_frag + end);
-    static const regex decimal(begin + opt_signed_int + "[.,]" + unsigned_int + end);
-    static const u32regex sep_decimal =
-        boost::make_u32regex(begin + begin_group + eu_sep_decimal + or_op + en_sep_decimal + end_group + end);
-    static const regex scientific("(?:(-?[0-9]+[.,]?)|(-?[0-9]*)[.,]([0-9]+))[Ee](-?[0-9]+)");
-    static const regex has_hex_prefix(".*0[xX]$");
-    smatch m, x;
+    static const auto decimal_part = opt_signed_int + "[.,]" + unsigned_int;
+    static const auto grouped_part = begin_group + eu_sep_decimal + or_op + en_sep_decimal + end_group;
+    static const regex decimal(begin + decimal_part + end);
+    static const u32regex sep_decimal = boost::make_u32regex(begin + grouped_part + end);
+    static const regex exponent_marker("[0-9.,][Ee](?=[0-9+-]|[[:space:]]|$)");
+    static const regex exponent_suffix("([+-]?[0-9]+)(?:[^0-9.,eE+-][^0-9]*)?");
+    static const regex scientific_integer("-?[0-9]+");
+    static const regex scientific_decimal(decimal_part);
+    static const u32regex scientific_grouped = boost::make_u32regex(grouped_part);
+    smatch m;
     /* The order of testing the regexes is from the more restrictve to the less
      * restrictive, as less-restrictive ones will match  patterns that would also
      * match the more-restrictive and so invoke the wrong construction.
@@ -324,25 +330,51 @@ GncNumeric::GncNumeric(const std::string &str, bool autoround) {
         m_den = n.denom();
         return;
     }
-    if (regex_search(str, m, scientific) && ! regex_match(m.prefix().str(), x,  has_hex_prefix))
+    if (regex_search(str, m, hex))
     {
-        auto [num, denom] =
-            reduce_number_pair(numeric_from_scientific_match(m),
-                                   str, autoround);
-        m_num = num;
-        m_den = denom;
+        m_num = stoll(m[1].str(), nullptr, 16);
+        m_den = 1;
         return;
     }
-    if (regex_search(str, m, decimal))
+
+    // Parse the entire mantissa with the same grouping rules as a plain price.
+    int exponent = 0;
+    const bool scientific = regex_search(str, m, exponent_marker);
+    std::string mantissa;
+    if (scientific)
+    {
+        const auto start = str.find_first_of("-.,0123456789");
+        mantissa = str.substr(start, m.position() + 1 - start);
+        const auto suffix = m.suffix().str();
+        if (!regex_match(suffix, m, exponent_suffix))
+            throw std::invalid_argument("Invalid exponent in scientific notation.");
+        exponent = std::stoi(m[1].str());
+        if (regex_match(mantissa, m, scientific_integer))
+        {
+            auto [num, denom] = exact_decimal(mantissa, "", exponent);
+            m_num = num;
+            m_den = denom;
+            return;
+        }
+        if (mantissa.back() == '.' || mantissa.back() == ',')
+        {
+            if (mantissa.size() < 2 || !g_ascii_isdigit(mantissa[mantissa.size() - 2]))
+                throw std::invalid_argument("Invalid mantissa in scientific notation.");
+            mantissa += '0';
+        }
+    }
+    const auto& number = scientific ? mantissa : str;
+    if (regex_match(number, m, scientific ? scientific_decimal : decimal))
     {
         std::string integer{m[1].matched ? m[1].str() : ""};
         std::string decimal{m[2].matched ? m[2].str() : ""};
-        auto [num, denom] = reduce_number_pair(numeric_from_decimal_match(integer, decimal), str, autoround);
+        auto [num, denom] = autoround && !scientific ? reduce_number_pair(numeric_from_decimal_match(integer, decimal), str, true)
+                                     : exact_decimal(integer, decimal, exponent);
         m_num = num;
         m_den = denom;
         return;
     }
-    if (u32regex_search(str, m, sep_decimal))
+    if (boost::u32regex_match(number, m, scientific ? scientific_grouped : sep_decimal))
     {
         /* There's a bit of magic here because of the complexity of
          * the regex. It supports two formats, one for locales that
@@ -368,20 +400,14 @@ GncNumeric::GncNumeric(const std::string &str, bool autoround) {
         if (m[12].matched)
             decimal += m[12].str();
         }
-        auto [num, denom] =
-            reduce_number_pair(numeric_from_decimal_match(integer, decimal),
-                               str, autoround);
+        auto [num, denom] = autoround && !scientific ? reduce_number_pair(numeric_from_decimal_match(integer, decimal), str, true)
+                                     : exact_decimal(integer, decimal, exponent);
         m_num = num;
         m_den = denom;
         return;
     }
-    if (regex_search(str, m, hex))
-    {
-        GncNumeric n(stoll(m[1].str(), nullptr, 16), INT64_C(1));
-        m_num = n.num();
-        m_den = n.denom();
-        return;
-    }
+    if (scientific)
+        throw std::invalid_argument("Invalid mantissa in scientific notation.");
     if (regex_search(str, m, numeral))
     {
         GncNumeric n(stoll(m[1].str()), INT64_C(1));

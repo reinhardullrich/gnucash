@@ -1368,7 +1368,7 @@ gnc_main_window_quit(GncMainWindow *window)
             (needs_save &&
              !gnc_main_window_prompt_for_save(GTK_WIDGET(window)));
     }
-    if (do_shutdown)
+    if (do_shutdown && (gnc_file_save_in_progress() || gnc_file_release_lock(GTK_WINDOW(window))))
     {
         GList *w, *next;
 

@@ -84,6 +84,8 @@ Libraries/Deps
                                                  least one of libdbd-sqlite3,
                                                  libdbd-mysql, or libdbd-pgsql
 
+  SQLite3                                        SQL backend read-only access
+
   zlib
 
   optional

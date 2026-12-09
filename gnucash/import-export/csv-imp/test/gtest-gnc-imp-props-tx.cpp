@@ -33,6 +33,8 @@
 #include <gnc-datetime.hpp>
 
 #include <gnc-imp-props-tx.hpp>
+#include <gnc-imp-props-price.hpp>
+#include <gnc-engine.h>
 #include <qofbook.h>
 #include <engine-helpers.h>
 #include <gnc-ui-util.h>
@@ -97,6 +99,44 @@ TEST_F(GncImpPropsTxTest, ParseMonetary)
     value = parse_monetary (input, 2);
     EXPECT_EQ (value, (GncNumeric {200000200, 100}));
 
+    EXPECT_EQ(parse_monetary("10000000.000000000000", 1), GncNumeric(10000000));
+    EXPECT_EQ(parse_monetary("1.2345e3", 1), GncNumeric(2469, 2));
+    EXPECT_EQ(parse_monetary("1 234,50", 2), GncNumeric(2469, 2));
+    EXPECT_EQ(parse_monetary("0.0000000000005", 1), GncNumeric(1, INT64_C(2000000000000)));
+    EXPECT_EQ(parse_monetary("($1,234.50)", 1), GncNumeric(-2469, 2));
+    EXPECT_THROW(parse_monetary("1.23e", 1), std::invalid_argument);
+    EXPECT_THROW(parse_monetary("1 23", 2), std::invalid_argument);
+    EXPECT_THROW(parse_monetary("10.00oops", 1), std::invalid_argument);
+    EXPECT_THROW(parse_monetary("1e40", 1), std::invalid_argument);
+
     /* Things that will throw */
     EXPECT_THROW (parse_monetary ("3000.00.01", 1), std::invalid_argument);
 };
+
+TEST_F(GncImpPropsTxTest, ExactPriceStored)
+{
+    gnc_engine_init(0, nullptr);
+    auto book = qof_book_new();
+    auto table = gnc_commodity_table_get_table(book);
+    auto from = gnc_commodity_table_lookup(table, "CURRENCY", "EUR");
+    auto to = gnc_commodity_table_lookup(table, "CURRENCY", "USD");
+    auto db = gnc_pricedb_get_db(book);
+    struct Example { const char* text; int format; GncNumeric expected; };
+    for (const auto& example : {Example{"10000000.000000000000", 1, GncNumeric(10000000)},
+                                Example{"1.2345e3", 1, GncNumeric(2469, 2)},
+                                Example{"1 234,50", 2, GncNumeric(2469, 2)},
+                                Example{"0.0000000000005", 1, GncNumeric(1, INT64_C(2000000000000))}})
+    {
+        GncImportPrice row(0, example.format);
+        row.set_from_commodity(from);
+        row.set_to_currency(to);
+        row.set(GncPricePropType::DATE, "2026-01-02", true);
+        row.set(GncPricePropType::AMOUNT, example.text, true);
+        ASSERT_NE(FAILED, row.create_price(book, db, true));
+        auto price = gnc_pricedb_lookup_latest(db, from, to);
+        ASSERT_NE(nullptr, price);
+        EXPECT_EQ(example.expected, GncNumeric(gnc_price_get_value(price)));
+        gnc_price_unref(price);
+    }
+    qof_book_destroy(book);
+}

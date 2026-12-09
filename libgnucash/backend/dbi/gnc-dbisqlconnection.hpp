@@ -54,6 +54,7 @@ public:
     bool begin_transaction () noexcept override;
     bool rollback_transaction () noexcept override;
     bool commit_transaction () noexcept override;
+    bool transactional_schema() const noexcept override { return m_type == DbType::DBI_SQLITE; }
     bool can_retry_commit () const noexcept override;
     bool create_table (const std::string&, const ColVec&) const noexcept override;
     bool create_index (const std::string&, const std::string&, const EntryVec&)
@@ -86,6 +87,9 @@ public:
     std::string add_columns_ddl(const std::string& table_name,
                                 const ColVec& info_vec) const noexcept;
     bool drop_indexes() noexcept;
+    bool unlock_database();
+    int64_t data_version() const;
+
 private:
     const DbType m_type;
     QofBackend* m_qbe = nullptr;
@@ -110,9 +114,8 @@ private:
      */
     bool m_retry;
     unsigned int m_sql_savepoint;
-    bool m_readonly; 
+    bool m_owns_lock;
     bool lock_database(bool break_lock);
-    void unlock_database();
     bool rename_table(const std::string& old_name, const std::string& new_name);
     bool drop_table(const std::string& table);
     bool merge_tables(const std::string& table, const std::string& other);

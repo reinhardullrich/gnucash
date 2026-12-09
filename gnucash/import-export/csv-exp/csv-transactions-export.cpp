@@ -407,7 +407,8 @@ void csv_transactions_export (CsvExportInfo *info)
         PERR ("unknown export_type %d", info->export_type);
     }
 
-    info->failed = ss.fail();
+    ss.close();
+    info->failed = info->failed || ss.fail();
     LEAVE("");
 }
 

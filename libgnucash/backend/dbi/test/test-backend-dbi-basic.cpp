@@ -713,6 +713,12 @@ test_dbi_version_control (Fixture* fixture, gconstpointer pData)
     qof_session_load (sess, NULL);
     err = qof_session_pop_error (sess);
     g_assert_cmpint (err, == , ERR_SQL_DB_TOO_OLD);
+    qof_session_end (sess);
+    qof_session_destroy (sess);
+    sess = qof_session_new (qof_book_new());
+    qof_session_begin (sess, url, SESSION_NORMAL_OPEN);
+    qof_session_load (sess, NULL);
+    qof_session_pop_error (sess); // Deliberately changed version in this fixture.
     sql_be = reinterpret_cast<decltype(sql_be)>(qof_session_get_backend (sess));
     book = qof_session_get_book (sess);
     qof_book_begin_edit (book);
@@ -728,6 +734,12 @@ test_dbi_version_control (Fixture* fixture, gconstpointer pData)
     err = qof_session_pop_error (sess);
     g_assert_cmpint (err, == , ERR_SQL_DB_TOO_NEW);
 cleanup:
+    qof_session_end (sess);
+    qof_session_destroy (sess);
+    sess = qof_session_new (qof_book_new());
+    qof_session_begin (sess, url, SESSION_NORMAL_OPEN);
+    qof_session_load (sess, NULL);
+    qof_session_pop_error (sess); // Deliberately changed version in this fixture.
     sql_be = reinterpret_cast<decltype(sql_be)>(qof_session_get_backend (sess));
     book = qof_session_get_book (sess);
     qof_book_begin_edit (book);

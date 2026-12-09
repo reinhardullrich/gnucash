@@ -19,8 +19,11 @@
  * Boston, MA  02110-1301,  USA       gnu@gnu.org                   *
  ********************************************************************/
 
-// #include "config.h"
+#include "config.h"
 #include "csv-export-helpers.hpp"
+#include "csv-tree-export.h"
+#include "csv-transactions-export.h"
+#include "gnc-engine.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcpp"
 #include <gtest/gtest.h>
@@ -33,6 +36,26 @@
 # define EOLSTR "\n"
 #else
 # define EOLSTR "\r\n"
+#endif
+
+#ifdef __linux__
+TEST(CsvHelperTest, ReportsFinalWriteFailure)
+{
+    if (!g_file_test("/dev/full", G_FILE_TEST_EXISTS))
+        GTEST_SKIP();
+    gnc_engine_init(0, nullptr);
+    CsvExportInfo info{};
+    char path[] = "/dev/full", separator[] = ",";
+    info.file_name = path;
+    info.separator_str = separator;
+    info.export_type = XML_EXPORT_TREE;
+    csv_tree_export(&info);
+    EXPECT_TRUE(info.failed);
+    info.failed = FALSE;
+    info.export_type = XML_EXPORT_TRANS;
+    csv_transactions_export(&info);
+    EXPECT_TRUE(info.failed);
+}
 #endif
 
 TEST (CsvHelperTest, EmptyTests)

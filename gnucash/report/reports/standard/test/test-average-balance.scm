@@ -78,6 +78,18 @@
         '("$0.00" "$100.00" "$0.00" "$100.00" "$0.00" "$0.00")
         (get-row-col sxml #f 8)))
 
+    (let ((options (default-testing-options)))
+      (set-option! options "General" "Start Date"
+                   (cons 'absolute (gnc-dmy2time64 15 04 1979)))
+      (set-option! options "General" "End Date"
+                   (cons 'absolute (gnc-dmy2time64 16 04 1979)))
+      (test-equal "each posting day contributes one closing balance"
+        '("$150.00") (get-row-col (options->sxml options "two days") #f 3))
+      (set-option! options "General" "Start Date"
+                   (cons 'absolute (gnc-dmy2time64 16 04 1979)))
+      (test-equal "single posting day"
+        '("$200.00") (get-row-col (options->sxml options "one day") #f 3)))
+
     (env-transfer env 15 03 1979 bank bank2 25)
     (let* ((options (default-testing-options))
            (sxml (options->sxml options "include-internal")))

@@ -96,6 +96,8 @@ csv_tree_export (CsvExportInfo *info)
         info->failed = !gnc_csv_add_line (ss, line, info->use_quotes, info->separator_str);
     }
 
+    ss.close();
+    info->failed = info->failed || ss.fail();
     g_list_free (accts);
     LEAVE("");
 }

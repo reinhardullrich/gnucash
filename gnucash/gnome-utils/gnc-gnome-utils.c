@@ -754,7 +754,8 @@ gnc_shutdown (int exit_status)
     {
         if (!gnome_is_terminating)
         {
-            if (gnc_file_query_save (gnc_ui_get_main_window (NULL), FALSE))
+            if (gnc_file_query_save (gnc_ui_get_main_window (NULL), FALSE) &&
+                gnc_file_release_lock(gnc_ui_get_main_window(NULL)))
             {
                 gnc_hook_run(HOOK_UI_SHUTDOWN, NULL);
                 gnc_gui_shutdown();

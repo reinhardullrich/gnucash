@@ -24,6 +24,7 @@
 #define GNC_BACKEND_DBI_HPP
 
 #include <dbi/dbi.h>
+struct sqlite3;
 #ifdef G_OS_WIN32
 #include <winsock2.h>
 #define GETPID() GetCurrentProcessId()
@@ -93,6 +94,8 @@ public:
     ~GncDbiBackend();
     void session_begin(QofSession*, const char*, SessionOpenMode) override;
     void session_end() override;
+    bool prepare_close() override;
+    void sync(QofBook*) override;
     void load(QofBook*, QofBackendLoadType) override;
     void safe_sync(QofBook*) override;
     bool connected() const noexcept { return m_conn != nullptr; }
@@ -114,6 +117,10 @@ private:
     bool conn_test_dbi_library(dbi_conn conn);
     bool set_standard_connection_options(dbi_conn conn, const UriStrings& uri);
     bool create_database(dbi_conn conn, const char* db);
+    bool database_unchanged() const override;
+    void record_failed_edit(QofInstance*) override;
+    std::shared_ptr<sqlite3> m_read_guard;
+    int64_t m_open_version{-1};
     bool m_exists;         // Does the database exist?
 };
 

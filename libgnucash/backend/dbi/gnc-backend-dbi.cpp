@@ -27,6 +27,7 @@
  */
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <sqlite3.h>
 
 #include "config.h"
 
@@ -58,6 +59,7 @@
 #include "splint-defs.h"
 #endif
 
+#include <algorithm>
 #include <boost/regex.hpp>
 #include <string>
 #include <iomanip>
@@ -415,15 +417,52 @@ GncDbiBackend<DbType::DBI_SQLITE>::session_begin(QofSession* session,
         return;
     }
 
+    m_read_guard.reset();
+    m_read_only = mode == SESSION_READ_ONLY;
+    if (m_read_only)
+    {
+        // libdbi opens SQLite read-write. Pin a native read-only snapshot first:
+        // a hot rollback journal must never be replayed by opening this book.
+        sqlite3* reader = nullptr;
+        auto rc = sqlite3_open_v2(filepath.c_str(), &reader, SQLITE_OPEN_READONLY, nullptr);
+        std::shared_ptr<sqlite3> guard(reader, sqlite3_close);
+        if (rc != SQLITE_OK || sqlite3_exec(reader, "BEGIN; SELECT count(*) FROM sqlite_master",
+                                             nullptr, nullptr, nullptr) != SQLITE_OK)
+        {
+            dbi_conn_close(conn);
+            set_error(ERR_BACKEND_CANT_CONNECT);
+            return;
+        }
+        m_read_guard = std::move(guard);
+    }
+
     auto result = dbi_conn_connect (conn);
 
     if (result < 0)
     {
         dbi_conn_close(conn);
+        m_read_guard.reset();
         PERR ("Unable to connect to %s: %d\n", new_uri, result);
         set_error (ERR_BACKEND_BAD_URL);
         LEAVE("Error");
         return;
+    }
+
+    if (m_read_guard)
+    {
+        // All libdbi reads must use one snapshot even when a WAL writer commits.
+        for (auto statement : {"PRAGMA query_only=ON", "BEGIN"})
+        {
+            auto result = dbi_conn_query(conn, statement);
+            if (!result)
+            {
+                dbi_conn_close(conn);
+                m_read_guard.reset();
+                set_error(ERR_BACKEND_READONLY);
+                return;
+            }
+            dbi_result_free(result);
+        }
     }
 
     if (mode != SESSION_READ_ONLY && !conn_test_dbi_library(conn))
@@ -433,8 +472,6 @@ GncDbiBackend<DbType::DBI_SQLITE>::session_begin(QofSession* session,
          /* File didn't exist before, but it does now, and we don't want to
           * leave it lying around.
           */
-            dbi_conn_close (conn);
-            conn = nullptr;
             g_unlink (filepath.c_str());
         }
         dbi_conn_close(conn);
@@ -446,9 +483,12 @@ GncDbiBackend<DbType::DBI_SQLITE>::session_begin(QofSession* session,
     {
         connect(new GncDbiSqlConnection(DbType::DBI_SQLITE,
                                             this, conn, mode));
+        m_open_version = static_cast<GncDbiSqlConnection*>(m_conn)->data_version();
     }
     catch (std::runtime_error& err)
     {
+        dbi_conn_close(conn);
+        m_read_guard.reset();
         return;
     }
 
@@ -832,6 +872,84 @@ error_handler<DbType::DBI_PGSQL> (dbi_conn conn, void* user_data)
 
 /* ================================================================= */
 
+template <DbType Type> bool
+GncDbiBackend<Type>::database_unchanged() const
+{
+    if constexpr (Type == DbType::DBI_SQLITE)
+        return m_open_version >= 0 &&
+            static_cast<GncDbiSqlConnection*>(m_conn)->data_version() == m_open_version;
+    return true;
+}
+
+template <DbType Type> void
+GncDbiBackend<Type>::record_failed_edit(QofInstance* inst)
+{
+    constexpr int sqlite_busy = 5;
+    const bool busy = Type == DbType::DBI_SQLITE && m_conn->dberror() == sqlite_busy;
+    if (busy && (qof_instance_get_destroying(inst) ||
+                 g_str_equal(inst->e_type, GNC_ID_TRANS) || g_str_equal(inst->e_type, GNC_ID_SPLIT)))
+    {
+        // Committing the in-memory edit may free deleted splits. A GUID alone
+        // cannot replay those deletions, so use the transactional book writer.
+        defer_full_save(inst);
+    }
+    else
+        GncSqlBackend::record_failed_edit(inst);
+    if (busy)
+    {
+        get_error();
+        set_error(ERR_SQL_COMMIT_PENDING);
+    }
+}
+
+template <DbType Type> bool
+GncDbiBackend<Type>::prepare_close()
+{
+    if constexpr (Type != DbType::DBI_SQLITE)
+        return true;
+    auto conn = static_cast<GncDbiSqlConnection*>(m_conn);
+    if (!conn)
+        return true;
+    get_error();
+    if (m_commit_pending)
+    {
+        if (!conn->rollback_transaction())
+            return false;
+        m_commit_pending = false;
+        m_full_save_needed = true;
+    }
+    if (conn->unlock_database())
+        return true;
+    if ((m_commit_pending || m_full_save_needed || has_failed_edits()) && m_book)
+        qof_book_mark_session_dirty(m_book);
+    return false;
+}
+
+template <DbType Type> void
+GncDbiBackend<Type>::sync(QofBook* book)
+{
+    if constexpr (Type == DbType::DBI_SQLITE)
+    {
+        if (m_read_only)
+        {
+            set_error(ERR_BACKEND_READONLY);
+            return;
+        }
+        auto conn = static_cast<GncDbiSqlConnection*>(m_conn);
+        if (m_full_save_needed && !m_commit_pending && conn && conn->does_table_exist("books"))
+        {
+            // Recover an interrupted rewrite or a cancelled discard without
+            // creating tables over a populated database.
+            get_error();
+            safe_sync(book);
+            if (check_error())
+                qof_book_mark_session_dirty(book);
+            return;
+        }
+    }
+    GncSqlBackend::sync(book);
+}
+
 template <DbType Type> void
 GncDbiBackend<Type>::session_end ()
 {
@@ -839,6 +957,7 @@ GncDbiBackend<Type>::session_end ()
 
     finalize_version_info ();
     connect(nullptr);
+    m_read_guard.reset();
 
     LEAVE (" ");
 }
@@ -846,6 +965,7 @@ GncDbiBackend<Type>::session_end ()
 template <DbType Type>
 GncDbiBackend<Type>::~GncDbiBackend()
 {
+    connect(nullptr); // Release libdbi before the native read guard.
     /* Stop transaction logging */
     xaccLogSetBaseName (nullptr);
 }
@@ -868,18 +988,26 @@ GncDbiBackend<Type>::load (QofBook* book, QofBackendLoadType loadType)
 
     ENTER ("dbi_be=%p, book=%p", this, book);
 
-    if (loadType == LOAD_TYPE_INITIAL_LOAD)
+    g_return_if_fail(m_conn || m_read_only);
+    if (m_conn && loadType == LOAD_TYPE_INITIAL_LOAD)
     {
-
         // Set up table version information
+        if (m_read_guard && !m_conn->does_table_exist("versions"))
+        {
+            set_error(ERR_SQL_MISSING_DATA);
+            return;
+        }
         init_version_info ();
         assert (m_book == nullptr);
-        create_tables();
+        if (!m_read_guard)
+            create_tables();
     }
 
-    GncSqlBackend::load(book, loadType);
+    // Initial SQL loading already reads every transaction and its splits.
+    if (m_conn)
+        GncSqlBackend::load(book, loadType);
 
-    if (Type == DbType::DBI_SQLITE)
+    if (Type == DbType::DBI_SQLITE && !m_read_only)
         gnc_features_set_used(book, GNC_FEATURE_SQLITE3_ISO_DATES);
 
     if (GNUCASH_RESAVE_VERSION > get_table_version("Gnucash"))
@@ -898,6 +1026,15 @@ GncDbiBackend<Type>::load (QofBook* book, QofBackendLoadType loadType)
         set_error(ERR_SQL_DB_TOO_NEW);
     }
 
+
+    if (m_read_guard)
+    {
+        qof_book_mark_readonly(book);
+        // Keep version information for subsequent ensure_all_data_loaded calls.
+        delete m_conn;
+        m_conn = nullptr;
+        m_read_guard.reset();
+    }
 
     LEAVE ("");
 }
@@ -937,6 +1074,68 @@ save_may_clobber_data <DbType::DBI_PGSQL>(dbi_conn conn,
 }
 
 
+struct SqliteSchemaObject
+{
+    std::string drop, create, validate;
+};
+
+static bool
+read_sqlite_schema(dbi_conn conn, std::vector<SqliteSchemaObject>& objects)
+{
+    auto rows = dbi_conn_query(conn,
+        "SELECT 'DROP ' || type || ' main.' || quote(name), sql, "
+        "CASE WHEN type='view' THEN 'SELECT * FROM main.' || quote(name) || ' LIMIT 0' ELSE '' END "
+        "FROM main.sqlite_master "
+        "WHERE type IN ('index', 'trigger', 'view') AND sql IS NOT NULL ORDER BY type='trigger', rowid");
+    if (!rows)
+        return false;
+    auto count = dbi_result_get_numrows(rows);
+    while (dbi_result_next_row(rows))
+    {
+        auto drop = dbi_result_get_string_idx(rows, 1);
+        auto create = dbi_result_get_string_idx(rows, 2);
+        auto validate = dbi_result_get_string_idx(rows, 3);
+        if (!drop || !create || !validate)
+            break;
+        objects.push_back({drop, create, validate});
+    }
+    return dbi_result_free(rows) == 0 && objects.size() == count;
+}
+
+static bool
+execute_sqlite_ddl(dbi_conn conn, const std::string& sql)
+{
+    auto result = dbi_conn_query(conn, sql.c_str());
+    return result && dbi_result_free(result) == 0;
+}
+
+static bool
+restore_sqlite_schema(dbi_conn conn, const std::vector<SqliteSchemaObject>& saved)
+{
+    std::vector<SqliteSchemaObject> generated;
+    if (!read_sqlite_schema(conn, generated))
+        return false;
+    for (const auto& object : saved)
+    {
+        auto existing = std::find_if(generated.begin(), generated.end(),
+            [&](const auto& other) { return other.drop == object.drop; });
+        if (existing != generated.end())
+        {
+            if (existing->create == object.create)
+                continue;
+            if (!execute_sqlite_ddl(conn, existing->drop))
+                return false;
+        }
+        if (!execute_sqlite_ddl(conn, object.create))
+            return false;
+    }
+    // A view can be created before its dependencies exist. Resolve them all now.
+    for (const auto& object : saved)
+        if (!object.validate.empty() && !execute_sqlite_ddl(conn, object.validate))
+            return false;
+    return true;
+}
+
 /**
  * Safely resave a database by renaming all of its tables, recreating
  * everything, and then dropping the backup tables only if there were
@@ -950,13 +1149,18 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
 {
     auto conn = dynamic_cast<GncDbiSqlConnection*>(m_conn);
 
+    if (m_read_only)
+    {
+        set_error(ERR_BACKEND_READONLY);
+        return;
+    }
     g_return_if_fail (conn != nullptr);
     g_return_if_fail (book != nullptr);
 
     ENTER ("book=%p, primary=%p", book, m_book);
-    if (m_commit_pending)
+    if (m_commit_pending || (!m_full_save_needed && has_failed_edits()))
     {
-        sync(book);
+        GncSqlBackend::sync(book);
         if (check_error())
             return;
     }
@@ -965,20 +1169,40 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
         LEAVE("Failed to obtain a transaction.");
         return;
     }
+    if (!database_unchanged())
+    {
+        conn->rollback_transaction();
+        set_error(ERR_BACKEND_MODIFIED);
+        return;
+    }
+    std::vector<SqliteSchemaObject> saved_schema;
+    if constexpr (Type == DbType::DBI_SQLITE)
+    {
+        // Detach triggers before ALTER TABLE can redirect their bodies to backup tables.
+        if (!read_sqlite_schema(conn->conn(), saved_schema) ||
+            !std::all_of(saved_schema.rbegin(), saved_schema.rend(), [&](const auto& object) {
+                return execute_sqlite_ddl(conn->conn(), object.drop);
+            }))
+        {
+            conn->rollback_transaction();
+            set_error(ERR_BACKEND_SERVER_ERR);
+            return;
+        }
+    }
     if (!conn->table_operation (TableOpType::backup))
     {
         conn->rollback_transaction();
         LEAVE ("Failed to rename tables");
         return;
     }
-    if (!conn->drop_indexes())
+    if (Type != DbType::DBI_SQLITE && !conn->drop_indexes())
     {
         conn->rollback_transaction();
         LEAVE ("Failed to drop indexes");
         return;
     }
 
-    sync(m_book);
+    GncSqlBackend::sync(m_book);
     if (check_error())
     {
         conn->rollback_transaction();
@@ -988,13 +1212,21 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
     if constexpr (Type == DbType::DBI_SQLITE)
     {
         // Finish the rewrite before COMMIT so a retry only has to commit.
-        if (!conn->table_operation(TableOpType::drop_backup))
+        if (!conn->table_operation(TableOpType::drop_backup) ||
+            !restore_sqlite_schema(conn->conn(), saved_schema))
         {
             conn->rollback_transaction();
+            set_error(ERR_BACKEND_SERVER_ERR);
+            m_full_save_needed = true;
+            qof_book_mark_session_dirty(book);
             return;
         }
         if (commit_for_save(book) == ERR_BACKEND_SERVER_ERR)
+        {
             conn->rollback_transaction();
+            m_full_save_needed = true;
+            qof_book_mark_session_dirty(book);
+        }
     }
     else
     {
@@ -1033,7 +1265,7 @@ GncDbiBackend<DbType::DBI_MYSQL>::safe_sync (QofBook* book)
         return;
     }
 
-    sync(m_book);
+    GncSqlBackend::sync(m_book);
     if (check_error())
     {
         conn->table_operation (TableOpType::rollback);

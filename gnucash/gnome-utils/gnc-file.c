@@ -618,6 +618,17 @@ gnc_book_opened (void)
     gnc_hook_run(HOOK_BOOK_OPENED, gnc_get_current_session());
 }
 
+gboolean
+gnc_file_release_lock(GtkWindow *parent)
+{
+    if (!gnc_current_session_exist() ||
+        qof_session_prepare_close(gnc_get_current_session()))
+        return TRUE;
+    gnc_error_dialog(parent, "%s", _("GnuCash could not release the database lock. "
+                                     "The book is still open. Close other database readers and try again."));
+    return FALSE;
+}
+
 void
 gnc_file_new (GtkWindow *parent)
 {
@@ -625,7 +636,7 @@ gnc_file_new (GtkWindow *parent)
 
     /* If user attempts to start a new session before saving results of
      * the last one, prompt them to clean up their act. */
-    if (!gnc_file_query_save (parent, TRUE))
+    if (!gnc_file_query_save (parent, TRUE) || !gnc_file_release_lock(parent))
         return;
 
     if (gnc_current_session_exist())
@@ -858,6 +869,17 @@ RESTART:
         gchar *default_dir = g_path_get_dirname(path);
         gnc_set_default_directory (GNC_PREFS_GROUP_OPEN_SAVE, default_dir);
         g_free(default_dir);
+    }
+
+    if (!gnc_file_release_lock(parent))
+    {
+        g_free(newfile);
+        g_free(scheme);
+        g_free(hostname);
+        g_free(username);
+        g_free(password);
+        g_free(path);
+        return FALSE;
     }
 
     /* disable events while moving over to the new set of accounts;
@@ -1429,6 +1451,7 @@ gnc_file_do_export(GtkWindow *parent, const char * filename)
     gnc_window_show_progress(_("Exporting file…"), 0.0);
     ok = qof_session_export (new_session, current_session,
                              gnc_window_show_progress);
+    gchar *export_error = ok ? NULL : g_strdup(qof_session_get_error_message(new_session));
     gnc_window_show_progress(NULL, -1.0);
     gnc_unset_busy_cursor (NULL);
     xaccLogDisable();
@@ -1441,7 +1464,8 @@ gnc_file_do_export(GtkWindow *parent, const char * filename)
         /* %s is the strerror(3) error string of the error that occurred. */
         const char *format = _("There was an error saving the file.\n\n%s");
 
-        gnc_error_dialog (parent, format, strerror(errno));
+        gnc_error_dialog (parent, format, export_error && *export_error ? export_error : _("Write failed."));
+        g_free(export_error);
         return;
     }
 }
@@ -1735,12 +1759,13 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
     gnc_unset_busy_cursor (NULL);
 
     io_err = qof_session_get_error( new_session );
-    if ( ERR_BACKEND_NO_ERR != io_err )
+    if (ERR_BACKEND_NO_ERR != io_err || !gnc_file_release_lock(parent))
     {
         /* Well, poop. The save failed, so the new session is invalid and we
          * need to restore the old one.
          */
-        show_session_error (parent, io_err, newfile, GNC_FILE_DIALOG_SAVE);
+        if (io_err != ERR_BACKEND_NO_ERR)
+            show_session_error (parent, io_err, newfile, GNC_FILE_DIALOG_SAVE);
         qof_event_suspend();
         qof_session_swap_data( new_session, session );
         qof_session_destroy( new_session );

@@ -42,6 +42,7 @@ set(GNC_IMP_PROPS_TX_TEST_LIBS
 
 set(GNC_IMP_PROPS_TX_TEST_SOURCES
   ../gnc-imp-props-tx.cpp
+  ../gnc-imp-props-price.cpp
   gtest-gnc-imp-props-tx.cpp
 )
 

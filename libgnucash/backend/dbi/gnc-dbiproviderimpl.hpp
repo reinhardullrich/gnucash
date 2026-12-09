@@ -239,11 +239,14 @@ GncDbiProviderImpl<DbType::DBI_SQLITE>::get_table_list (dbi_conn conn,
 {
     // libdbi's table-list helper cannot see schema changes in an open SQLite transaction.
     char* pattern = nullptr;
-    if (!dbi_conn_quote_string_copy(conn, table.empty() ? "%" : table.c_str(), &pattern))
+    auto filter = table.empty() ? "%" : table;
+    if (filter == "%_back" || filter == "%_merge")
+        filter.insert(1, 1, '\\'); // Match a literal underscore in recovery suffixes.
+    if (!dbi_conn_quote_string_copy(conn, filter.c_str(), &pattern))
         return {};
     auto result = dbi_conn_queryf(conn,
         "SELECT name FROM sqlite_master WHERE type = 'table' "
-        "AND name NOT GLOB 'sqlite_*' AND name LIKE %s ORDER BY name", pattern);
+        "AND name NOT GLOB 'sqlite_*' AND name LIKE %s ESCAPE '\\' ORDER BY name", pattern);
     free(pattern);
     if (!result)
         return {};
