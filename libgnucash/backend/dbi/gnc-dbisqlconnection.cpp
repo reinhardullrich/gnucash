@@ -89,7 +89,8 @@ GncDbiSqlConnection::GncDbiSqlConnection (DbType type, QofBackend* qbe,
 {
     if (m_owns_lock && !lock_database(mode == SESSION_BREAK_LOCK))
         throw std::runtime_error("Failed to lock database!");
-    if (!check_and_rollback_failed_save())
+    if ((type != DbType::DBI_SQLITE || mode != SESSION_NEW_OVERWRITE) &&
+        !check_and_rollback_failed_save())
     {
         unlock_database();
         m_qbe->set_error(ERR_BACKEND_DATA_CORRUPT);

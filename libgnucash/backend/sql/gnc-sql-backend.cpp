@@ -100,6 +100,7 @@ GncSqlBackend::connect(GncSqlConnection *conn) noexcept
             m_conn->rollback_transaction();
         m_commit_pending = false;
         m_staged_edits.clear();
+        m_wrote_full_book = false;
         m_failed_edits.clear();
         m_full_save_needed = false;
         delete m_conn;
@@ -610,6 +611,7 @@ GncSqlBackend::sync(QofBook* book)
     if (is_ok || m_commit_pending)
     {
         m_full_save_needed = false;
+        m_wrote_full_book = true;
         m_failed_edits.clear(); // All objects were written by the full save.
     }
     if (is_ok)
@@ -764,7 +766,12 @@ GncSqlBackend::commit (QofInstance* inst)
 
     auto obe = m_backend_registry.get_object_backend(std::string{inst->e_type});
     if (obe != nullptr)
-        is_ok = obe->commit(this, inst);
+    {
+        // A full Save As can persist an in-memory object before its first individual commit.
+        if (m_wrote_full_book && is_infant && obe->instance_in_db(this, inst))
+            qof_instance_mark_staged(inst);
+        is_ok = !check_error() && obe->commit(this, inst);
+    }
     else
     {
         PERR ("Unknown object type '%s'\n", inst->e_type);

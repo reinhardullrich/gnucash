@@ -244,6 +244,7 @@ public:
 protected:
     QofBackendError commit_for_save(QofBook*);
     bool m_commit_pending{false};
+    bool m_wrote_full_book{false};
     bool m_full_save_needed{false};
     bool has_failed_edits() const { return !m_failed_edits.empty(); }
     void finish_staged_edits(QofBook*);

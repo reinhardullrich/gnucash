@@ -60,7 +60,9 @@ private:
     std::string m_dirname;
     std::string m_lockfile;
     std::string m_linkfile;
-    int m_lockfd = -1;
+    std::string m_lock_token;
+    bool m_read_only{false};
+    bool owns_file_lock() const;
 
     QofBook* m_book = nullptr;  /* The primary, main open book */
 };

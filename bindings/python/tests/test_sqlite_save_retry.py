@@ -357,22 +357,48 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                 self.assertEqual((account.GetCode(), account.GetDescription()), ("available", "pending"))
             self.assertEqual(other.execute("SELECT COUNT(*) FROM gnclock").fetchone(), (0,))
 
+    def add_transaction(self, book):
+        transaction = Transaction(book)
+        transaction.BeginEdit()
+        transaction.SetCurrency(book.get_table().lookup("CURRENCY", "EUR"))
+        transaction.SetDescription("before")
+        for name, amount in (("A", 10), ("B", -10)):
+            split = Split(book)
+            split.SetParent(transaction)
+            split.SetAccount(book.get_root_account().lookup_by_name(name))
+            split.SetAmount(GncNumeric(amount))
+            split.SetValue(GncNumeric(amount))
+        transaction.CommitEdit()
+        return transaction
+
+    def test_save_as_after_pending_deletion(self):
+        with self.saved_book() as (path, uri), closing(sqlite3.connect(path)) as writer:
+            copy_uri = "sqlite3://" + str(path.with_name("copy.gnucash"))
+            source = Session(uri)
+            try:
+                tx = self.add_transaction(source.book)
+                writer.execute("BEGIN IMMEDIATE")
+                tx.BeginEdit()
+                tx.Destroy()
+                tx.CommitEdit()
+                writer.rollback()
+                source.ensure_all_data_loaded()
+                self.assertTrue(core.qof_book_session_not_saved(source.book.instance))
+                with Session(copy_uri, SessionOpenMode.SESSION_NEW_STORE) as target:
+                    source.swap_data(target)
+            finally:
+                source.end()
+                source.destroy()
+            with Session(copy_uri) as reopened:
+                self.assertEqual(len(reopened.book.get_root_account().lookup_by_name("A").GetSplitList()), 0)
+            self.assertEqual(writer.execute("SELECT description FROM transactions").fetchall(), [("before",)])
+
     def test_transaction_survives_write_lock_and_later_conflict(self):
         with self.saved_book() as (path, uri), closing(sqlite3.connect(path)) as writer:
             with Session(uri) as session:
                 book = session.book
                 root = book.get_root_account()
-                transaction = Transaction(book)
-                transaction.BeginEdit()
-                transaction.SetCurrency(book.get_table().lookup("CURRENCY", "EUR"))
-                transaction.SetDescription("before")
-                for name, amount in (("A", 10), ("B", -10)):
-                    split = Split(book)
-                    split.SetParent(transaction)
-                    split.SetAccount(root.lookup_by_name(name))
-                    split.SetAmount(GncNumeric(amount))
-                    split.SetValue(GncNumeric(amount))
-                transaction.CommitEdit()
+                transaction = self.add_transaction(book)
                 writer.execute("BEGIN IMMEDIATE")
                 transaction.BeginEdit()
                 transaction.SetDescription("after")
@@ -380,6 +406,9 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                 self.assertEqual(transaction.GetDescription(), "after")
                 self.assertTrue(core.qof_book_session_not_saved(book.instance))
                 writer.rollback()
+                session.ensure_all_data_loaded()
+                self.assertEqual(transaction.GetDescription(), "after")
+                self.assertTrue(core.qof_book_session_not_saved(book.instance))
                 root.lookup_by_name("B").SetDescription("also pending")
                 session.save()
             with Session(uri) as reopened:
@@ -455,12 +484,25 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
 
         self.assertEqual(sql.sqlite3_auto_extension(install), sqlite3.SQLITE_OK)
         self.addCleanup(sql.sqlite3_cancel_auto_extension, install)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "book.gnucash"
-            uri = "sqlite3://" + str(path)
-            with Session(uri, SessionOpenMode.SESSION_NEW_STORE) as session:
-                book = session.book
-                book.get_root_account()
+        for existing in (None, "sqlite3", "xml"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
+                denied.clear()
+                path = Path(directory) / "book.gnucash"
+                uri = "sqlite3://" + str(path)
+                mode = SessionOpenMode.SESSION_NEW_STORE
+                if existing:
+                    with Session(existing + "://" + str(path), mode) as old:
+                        old.book.get_root_account().SetDescription("original destination")
+                    if existing == "sqlite3":
+                        with closing(sqlite3.connect(path)) as db:
+                            db.execute('CREATE TABLE "old metadata_back" (note TEXT)')
+                            db.execute("INSERT INTO [old metadata_back] VALUES ('keep on failure')")
+                            db.commit()
+                    original = path.read_bytes()
+                    mode = SessionOpenMode.SESSION_NEW_OVERWRITE
+
+                source = Session()
+                book = source.book
                 table = book.get_table()
                 price = GncPrice(book)
                 price.set_commodity(table.lookup("CURRENCY", "EUR"))
@@ -470,20 +512,60 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                 price.set_typestr("last")
                 self.assertTrue(book.get_price_db().add_price(price))
                 book.get_root_account().SetDescription("full save test")
-                self.assertTrue(core.qof_book_session_not_saved(book.instance))
-                with self.assertRaises(GnuCashBackendException):
-                    session.save()
-                self.assertTrue(denied)
-                self.assertTrue(core.qof_book_session_not_saved(book.instance))
-                with closing(sqlite3.connect(path)) as inspector:
-                    self.assertIsNone(inspector.execute(
-                        "SELECT name FROM sqlite_master WHERE name='books'").fetchone())
-                session.save()
-                self.assertFalse(core.qof_book_session_not_saved(book.instance))
-            with closing(sqlite3.connect(path)) as inspector:
-                self.assertEqual(inspector.execute("SELECT value_num,value_denom FROM prices")
-                                 .fetchall(), [(11, 10)])
-                self.assertEqual(inspector.execute("SELECT COUNT(*) FROM gnclock").fetchone(), (0,))
+                try:
+                    with Session(uri, mode) as session:
+                        source.swap_data(session)
+                        with self.assertRaises(GnuCashBackendException):
+                            session.save()
+                        self.assertTrue(denied)
+                        self.assertTrue(core.qof_book_session_not_saved(book.instance))
+                        if existing == "xml":
+                            self.assertEqual(path.read_bytes(), original)
+                        else:
+                            with closing(sqlite3.connect(path)) as db:
+                                if existing:
+                                    self.assertEqual(db.execute("SELECT description FROM accounts WHERE account_type='ROOT' AND description='original destination'").fetchall(),
+                                                     [("original destination",)])
+                                    self.assertEqual(db.execute("SELECT note FROM [old metadata_back]").fetchall(),
+                                                     [("keep on failure",)])
+                                else:
+                                    self.assertIsNone(db.execute(
+                                        "SELECT name FROM sqlite_master WHERE name='books'").fetchone())
+                        session.save()
+                        self.assertFalse(core.qof_book_session_not_saved(book.instance))
+                        book.get_root_account().SetDescription("edit after retry")
+                finally:
+                    source.destroy()
+                with Session(uri) as reopened:
+                    self.assertEqual(reopened.book.get_root_account().GetDescription(), "edit after retry")
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(db.execute("SELECT value_num,value_denom FROM prices").fetchall(), [(11, 10)])
+                    self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='old metadata_back'").fetchone())
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM gnclock").fetchone(), (0,))
+
+    def test_conversion_keeps_a_concurrent_destination_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.gnucash"
+            xml_uri = "xml://" + str(path)
+            with Session(xml_uri, SessionOpenMode.SESSION_NEW_STORE) as initial:
+                initial.book.get_root_account().SetDescription("original")
+            source = Session()
+            source.book.get_root_account().SetDescription("copy")
+            target = Session("sqlite3://" + str(path), SessionOpenMode.SESSION_NEW_OVERWRITE)
+            try:
+                with Session(xml_uri) as editor:
+                    editor.book.get_root_account().SetDescription("changed since overwrite confirmation")
+                updated = path.read_bytes()
+                source.swap_data(target)
+                with self.assertRaises(GnuCashBackendException) as failed:
+                    target.save()
+                self.assertIn(core.ERR_BACKEND_MODIFIED, failed.exception.errors)
+                self.assertTrue(core.qof_book_session_not_saved(target.book.instance))
+                self.assertEqual(path.read_bytes(), updated)
+            finally:
+                target.end()
+                target.destroy()
+                source.destroy()
 
     def test_account_edit(self):
         self.exercise_retry("account")

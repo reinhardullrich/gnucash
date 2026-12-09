@@ -121,6 +121,11 @@ private:
     void record_failed_edit(QofInstance*) override;
     std::shared_ptr<sqlite3> m_read_guard;
     int64_t m_open_version{-1};
+    void convert_file(QofBook* book);
+    QofSession* m_conversion_session{nullptr};
+    std::string m_conversion_path;
+    std::string m_conversion_etag;
+    bool m_overwrite{false};
     bool m_exists;         // Does the database exist?
 };
 

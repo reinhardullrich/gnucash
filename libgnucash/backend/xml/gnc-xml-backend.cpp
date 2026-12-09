@@ -21,6 +21,9 @@
 #include <platform.h>
 #if PLATFORM(WINDOWS)
 #include <windows.h>
+#include <io.h>
+#else
+#include <sys/file.h>
 #endif
 #include <errno.h>
 #include <string.h>
@@ -47,6 +50,102 @@
 #define XML_URI_PREFIX "xml://"
 #define FILE_URI_PREFIX "file://"
 static QofLogModule log_module = GNC_MOD_BACKEND;
+
+namespace
+{
+int open_xml_lock(const std::string& path, bool create = false)
+{
+#ifdef G_OS_WIN32
+    auto name = g_utf8_to_utf16(path.c_str(), -1, nullptr, nullptr, nullptr);
+    if (!name) { errno = EINVAL; return -1; }
+    auto handle = CreateFileW(reinterpret_cast<LPCWSTR>(name), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, create ? CREATE_NEW : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    auto error = GetLastError();
+    g_free(name);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        errno = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ? EEXIST : EACCES;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info) || info.nNumberOfLinks != 1 ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+    {
+        CloseHandle(handle);
+        errno = EACCES;
+        return -1;
+    }
+    auto fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), O_RDWR | O_BINARY);
+    if (fd < 0) CloseHandle(handle);
+    return fd;
+#else
+    int fd = g_open(path.c_str(), O_RDWR | O_NOFOLLOW | O_NONBLOCK |
+                    (create ? O_CREAT | O_EXCL : 0), 0600);
+    if (fd >= 0)
+    {
+        struct stat info{};
+        if (fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_nlink != 1)
+        {
+            close(fd);
+            errno = EACCES;
+            return -1;
+        }
+    }
+    return fd;
+#endif
+}
+
+// A takeover and a save must not race between checking ownership and renaming
+// the book. Hold this advisory lock just for the operation, never while editing.
+class XmlLockGuard
+{
+public:
+    explicit XmlLockGuard(int fd) : m_fd(fd)
+    {
+        if (fd < 0) return;
+#ifdef G_OS_WIN32
+        m_region.Offset = 4096; // Outside the ownership token.
+        locked = LockFileEx(handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                            0, 1, 0, &m_region);
+#else
+        locked = flock(fd, LOCK_EX | LOCK_NB) == 0;
+#endif
+    }
+    ~XmlLockGuard()
+    {
+        if (m_fd < 0) return;
+        if (locked)
+        {
+#ifdef G_OS_WIN32
+            UnlockFileEx(handle(), 0, 1, 0, &m_region);
+#else
+            flock(m_fd, LOCK_UN);
+#endif
+        }
+        close(m_fd);
+    }
+    bool locked{false};
+private:
+    int m_fd;
+#ifdef G_OS_WIN32
+    OVERLAPPED m_region{};
+    HANDLE handle() const { return reinterpret_cast<HANDLE>(_get_osfhandle(m_fd)); }
+#endif
+};
+}
+
+bool
+GncXmlBackend::owns_file_lock() const
+{
+    gchar* contents = nullptr;
+    gsize length = 0;
+    bool matches = !m_lock_token.empty() &&
+        g_file_get_contents(m_lockfile.c_str(), &contents, &length, nullptr) &&
+        length == m_lock_token.size() && m_lock_token == contents;
+    g_free(contents);
+    return matches;
+}
 
 GncXmlBackend::~GncXmlBackend()
 {
@@ -148,7 +247,8 @@ GncXmlBackend::session_begin(QofSession* session, const char* new_uri,
     xaccLogSetBaseName (m_fullpath.c_str());
     PINFO ("logpath=%s", m_fullpath.empty() ? "(null)" : m_fullpath.c_str());
 
-    if (mode == SESSION_READ_ONLY)
+    m_read_only = mode == SESSION_READ_ONLY;
+    if (m_read_only)
         return; // Read-only, don't care about locks.
 
     /* Set the lock file */
@@ -159,37 +259,16 @@ GncXmlBackend::session_begin(QofSession* session, const char* new_uri,
 void
 GncXmlBackend::session_end()
 {
-    if (m_book && qof_book_is_readonly (m_book))
-    {
-        set_error(ERR_BACKEND_READONLY);
-        return;
-    }
-
     if (!m_linkfile.empty())
-        g_unlink (m_linkfile.c_str());
+        g_unlink(m_linkfile.c_str());
 
-    if (m_lockfd != -1)
+    if (!m_lock_token.empty())
     {
-        close (m_lockfd);
-        m_lockfd = -1;
+        XmlLockGuard guard(open_xml_lock(m_lockfile));
+        if (guard.locked && owns_file_lock())
+            g_unlink(m_lockfile.c_str());
     }
-
-    if (!m_lockfile.empty())
-    {
-        int rv;
-#ifdef G_OS_WIN32
-        /* On windows, we need to allow write-access before
-           g_unlink() can succeed */
-        rv = g_chmod (m_lockfile.c_str(), S_IWRITE | S_IREAD);
-#endif
-        rv = g_unlink (m_lockfile.c_str());
-        if (rv)
-        {
-            PWARN ("Error on g_unlink(%s): %d: %s", m_lockfile.c_str(),
-                   errno, g_strerror (errno) ? g_strerror (errno) : "");
-        }
-    }
-
+    m_lock_token.clear();
     m_dirname.clear();
     m_fullpath.clear();
     m_lockfile.clear();
@@ -295,6 +374,9 @@ GncXmlBackend::load(QofBook* book, QofBackendLoadType loadType)
         set_error(error);
     }
 
+    if (m_read_only)
+        qof_book_mark_readonly(book);
+
     /* We just got done loading, it can't possibly be dirty !! */
     qof_book_mark_session_saved (book);
 }
@@ -312,15 +394,21 @@ GncXmlBackend::sync(QofBook* book)
         m_book = QOF_BOOK(g_object_ref(book));
     if (book != m_book) return;
 
-    if (qof_book_is_readonly (m_book))
+    if (m_read_only || qof_book_is_readonly (m_book))
     {
         /* Are we read-only? Don't continue in this case. */
         set_error(ERR_BACKEND_READONLY);
         return;
     }
 
-    write_to_file (true);
-    remove_old_files();
+    XmlLockGuard guard(open_xml_lock(m_lockfile));
+    if (!guard.locked || !owns_file_lock())
+    {
+        set_error(ERR_BACKEND_MODIFIED);
+        return;
+    }
+    if (write_to_file(true))
+        remove_old_files();
 }
 
 void
@@ -343,6 +431,17 @@ GncXmlBackend::save_may_clobber_data()
 void
 GncXmlBackend::export_coa(QofBook* book)
 {
+    if (m_read_only)
+    {
+        set_error(ERR_BACKEND_READONLY);
+        return;
+    }
+    XmlLockGuard guard(open_xml_lock(m_lockfile));
+    if (!guard.locked || !owns_file_lock())
+    {
+        set_error(ERR_BACKEND_MODIFIED);
+        return;
+    }
     auto temporary = m_fullpath + ".tmp-XXXXXX";
     int fd = g_mkstemp(temporary.data());
     if (fd < 0)
@@ -648,9 +747,11 @@ GncXmlBackend::link_or_make_backup (const std::string& orig,
 void
 GncXmlBackend::get_file_lock (SessionOpenMode mode)
 {
-    m_lockfd = g_open (m_lockfile.c_str(), O_RDWR | O_CREAT | O_EXCL ,
-                       S_IRUSR | S_IWUSR);
-    if (m_lockfd == -1)
+    int fd = open_xml_lock(m_lockfile, true);
+    const bool created = fd >= 0;
+    if (!created && errno == EEXIST && mode == SESSION_BREAK_LOCK)
+        fd = open_xml_lock(m_lockfile);
+    if (fd < 0)
     {
         QofBackendError be_err{ERR_BACKEND_NO_ERR};
         /* oops .. we can't create the lockfile .. */
@@ -678,11 +779,43 @@ GncXmlBackend::get_file_lock (SessionOpenMode mode)
             set_message("Lockfile creation failed. Please see the tracefile for details.");
             be_err = ERR_FILEIO_FILE_LOCKERR;
         }
-        if (!(mode == SESSION_BREAK_LOCK && be_err == ERR_BACKEND_LOCKED))
-        {
-            set_error(be_err);
-            m_lockfile.clear();
-        }
+        set_error(be_err);
+        m_lockfile.clear();
+        return;
+    }
+    XmlLockGuard guard(fd);
+    if (!guard.locked)
+    {
+        set_error(ERR_BACKEND_LOCKED);
+        return;
+    }
+    // Existing GnuCash locks are empty (legacy) or contain one owner UUID.
+    char previous[38]{};
+    auto count = read(fd, previous, sizeof(previous) - 1);
+    if (count != 0 && (created || count != 36 || !g_uuid_string_is_valid(previous)))
+    {
+        set_error(ERR_FILEIO_FILE_LOCKERR);
+        return;
+    }
+    if (lseek(fd, 0, SEEK_SET) < 0)
+    {
+        set_error(ERR_FILEIO_FILE_LOCKERR);
+        return;
+    }
+    auto token = g_uuid_string_random();
+    m_lock_token = token;
+    g_free(token);
+    if (write(fd, m_lock_token.data(), m_lock_token.size()) !=
+        static_cast<ssize_t>(m_lock_token.size()))
+    {
+        if (created) g_unlink(m_lockfile.c_str());
+        m_lock_token.clear();
+        set_error(ERR_FILEIO_FILE_LOCKERR);
+    }
+    else if (!owns_file_lock())
+    {
+        m_lock_token.clear();
+        set_error(ERR_BACKEND_LOCKED);
     }
 }
 

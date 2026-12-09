@@ -294,6 +294,7 @@ QofSessionImpl::begin (const char* new_uri, SessionOpenMode mode) noexcept
     destroy_backend ();
     /* Store the session URL  */
     m_uri = new_uri;
+    m_read_only = mode == SESSION_READ_ONLY;
     m_creating = mode == SESSION_NEW_STORE || mode == SESSION_NEW_OVERWRITE;
     if (filename)
         load_backend ("file");
@@ -516,13 +517,20 @@ void
 QofSessionImpl::swap_books (QofSessionImpl & other) noexcept
 {
     ENTER ("sess1=%p sess2=%p", this, &other);
-    // don't swap (that is, double-swap) read_only flags
-    if (m_book && other.m_book)
-        qof_book_swap_books_readonly (m_book, other.m_book);
-    std::swap (m_book, other.m_book);
-    auto mybackend = qof_book_get_backend (m_book);
-    qof_book_set_backend (m_book, qof_book_get_backend (other.m_book));
-    qof_book_set_backend (other.m_book, mybackend);
+    // Access follows the session, including a Save As destination without a book.
+    if (m_book) m_read_only = qof_book_is_readonly(m_book);
+    if (other.m_book) other.m_read_only = qof_book_is_readonly(other.m_book);
+    std::swap(m_book, other.m_book);
+    if (m_book)
+    {
+        qof_book_set_readonly(m_book, m_read_only);
+        qof_book_set_backend(m_book, m_backend);
+    }
+    if (other.m_book)
+    {
+        qof_book_set_readonly(other.m_book, other.m_read_only);
+        qof_book_set_backend(other.m_book, other.m_backend);
+    }
     LEAVE (" ");
 }
 

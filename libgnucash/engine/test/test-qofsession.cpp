@@ -127,6 +127,23 @@ TEST (QofSessionTest, swap_books)
     qof_backend_unregister_all_providers ();
 }
 
+TEST (QofSessionTest, save_as_from_readonly_book)
+{
+    QofSession source(qof_book_new());
+    QofSession destination(nullptr);
+    auto book = source.get_book();
+    qof_book_mark_readonly(book);
+
+    source.swap_books(destination);
+    EXPECT_EQ(destination.get_book(), book);
+    EXPECT_FALSE(qof_book_is_readonly(book));
+
+    // A failed Save As returns the book to its original read-only session.
+    destination.swap_books(source);
+    EXPECT_EQ(source.get_book(), book);
+    EXPECT_TRUE(qof_book_is_readonly(book));
+}
+
 TEST (QofSessionTest, ensure_all_data_loaded)
 {
     qof_backend_register_provider (get_provider ());

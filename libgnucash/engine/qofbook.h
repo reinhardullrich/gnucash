@@ -180,6 +180,7 @@ gboolean qof_book_is_readonly(const QofBook *book);
 
 /** Mark the book as read only. */
 void qof_book_mark_readonly(QofBook *book);
+void qof_book_set_readonly(QofBook *book, gboolean read_only);
 
 /** Check if the book has had anything loaded into it. */
 gboolean qof_book_empty(const QofBook *book);

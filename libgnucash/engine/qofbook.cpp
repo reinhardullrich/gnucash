@@ -504,7 +504,14 @@ void
 qof_book_mark_readonly(QofBook *book)
 {
     g_return_if_fail( book != nullptr );
-    book->read_only = TRUE;
+    qof_book_set_readonly(book, TRUE);
+}
+
+void
+qof_book_set_readonly(QofBook *book, gboolean read_only)
+{
+    g_return_if_fail(book != nullptr);
+    book->read_only = read_only;
 }
 
 gboolean

@@ -160,6 +160,8 @@ gnc_plugin_page_destroy_widget (GncPluginPage *plugin_page)
     g_return_if_fail (klass != NULL);
     g_return_if_fail (klass->destroy_widget != NULL);
 
+    GncPluginPagePrivate *priv = GNC_PLUGIN_PAGE_GET_PRIVATE(plugin_page);
+    g_clear_handle_id (&priv->focus_source_id, g_source_remove);
     klass->destroy_widget (plugin_page);
 }
 
@@ -813,11 +815,14 @@ gnc_plugin_page_set_page_color (GncPluginPage *page, const gchar *color)
 }
 
 
-static void
-gnc_plugin_page_focus_idle_destroy (GncPluginPage *plugin_page)
+static gboolean
+gnc_plugin_page_focus_idle (gpointer data)
 {
+    GncPluginPage *plugin_page = GNC_PLUGIN_PAGE(data);
     GncPluginPagePrivate *priv = GNC_PLUGIN_PAGE_GET_PRIVATE(plugin_page);
     priv->focus_source_id = 0;
+    GNC_PLUGIN_PAGE_GET_CLASS(plugin_page)->focus_page_function(plugin_page);
+    return G_SOURCE_REMOVE;
 }
 
 
@@ -827,25 +832,19 @@ gnc_plugin_page_default_focus (GncPluginPage *plugin_page,
 {
     GncPluginPagePrivate *priv;
 
-    if (!on_current_page)
-        return;
-
     g_return_if_fail (GNC_IS_PLUGIN_PAGE(plugin_page));
 
     priv = GNC_PLUGIN_PAGE_GET_PRIVATE(plugin_page);
 
-    if (G_LIKELY(GNC_PLUGIN_PAGE_GET_CLASS(plugin_page)->focus_page_function))
+    g_clear_handle_id (&priv->focus_source_id, g_source_remove);
+    if (on_current_page && GNC_PLUGIN_PAGE_GET_CLASS(plugin_page)->focus_page_function)
     {
         // The page changed signal is emitted multiple times so we need
         // to use an idle_add to change the focus
 
-        if (priv->focus_source_id > 0)
-            g_source_remove (priv->focus_source_id);
-
         priv->focus_source_id = g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
-                                    (GSourceFunc)(GNC_PLUGIN_PAGE_GET_CLASS(plugin_page)->focus_page_function),
-                                    GNC_PLUGIN_PAGE(plugin_page),
-                                    (GDestroyNotify)gnc_plugin_page_focus_idle_destroy);
+                                    gnc_plugin_page_focus_idle, g_object_ref(plugin_page),
+                                    g_object_unref);
     }
 }
 

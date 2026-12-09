@@ -27,6 +27,7 @@
  */
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <gio/gio.h>
 #include <sqlite3.h>
 
 #include "config.h"
@@ -355,6 +356,17 @@ error_handler<DbType::DBI_SQLITE> (dbi_conn conn, void* user_data)
         dbi_be->set_dbi_error (ERR_BACKEND_MISC, 0, false);
 }
 
+static bool
+has_sqlite_header(const char* path)
+{
+    char header[16]{};
+    auto file = g_fopen(path, "rb");
+    if (!file) return false;
+    auto count = fread(header, 1, sizeof(header), file);
+    fclose(file);
+    return count == sizeof(header) && memcmp(header, "SQLite format 3", sizeof(header)) == 0;
+}
+
 template <> void
 GncDbiBackend<DbType::DBI_SQLITE>::session_begin(QofSession* session,
                                                  const char* new_uri,
@@ -386,18 +398,28 @@ GncDbiBackend<DbType::DBI_SQLITE>::session_begin(QofSession* session,
         return;
     }
 
-    if (create && file_exists)
+    if (mode == SESSION_NEW_STORE && file_exists)
     {
-        if (mode == SESSION_NEW_OVERWRITE)
-            g_unlink (filepath.c_str());
-        else
+        set_error(ERR_BACKEND_STORE_EXISTS);
+        return;
+    }
+    m_overwrite = mode == SESSION_NEW_OVERWRITE && file_exists;
+    if (m_overwrite && !has_sqlite_header(filepath.c_str()))
+    {
+        // A non-SQLite destination cannot participate in a database transaction.
+        // Build the replacement separately and publish it only after a full save.
+        g_autoptr(GFile) target = g_file_new_for_path(filepath.c_str());
+        g_autoptr(GFileInfo) info = g_file_query_info(target, G_FILE_ATTRIBUTE_ETAG_VALUE,
+                                                       G_FILE_QUERY_INFO_NONE, nullptr, nullptr);
+        if (!info || !g_file_info_get_etag(info))
         {
-            set_error (ERR_BACKEND_STORE_EXISTS);
-            auto msg = "Might clobber, mode not SESSION_NEW_OVERWRITE";
-            PWARN ("%s", msg);
-            LEAVE("Error");
+            set_error(ERR_FILEIO_READ_ERROR);
             return;
         }
+        m_conversion_etag = g_file_info_get_etag(info);
+        m_conversion_session = session;
+        m_conversion_path = filepath;
+        return;
     }
 
     connect(nullptr);
@@ -925,6 +947,85 @@ GncDbiBackend<Type>::prepare_close()
     return false;
 }
 
+template<> void
+GncDbiBackend<DbType::DBI_SQLITE>::convert_file(QofBook* book)
+{
+    auto path = m_conversion_path;
+    g_autoptr(GFile) target = g_file_new_for_path(path.c_str());
+    auto stage = path + ".tmp-XXXXXX";
+    int fd = g_mkstemp(stage.data());
+    if (fd < 0)
+    {
+        set_error(ERR_FILEIO_WRITE_ERROR);
+        return;
+    }
+    g_close(fd, nullptr);
+    {
+        GncDbiBackend<DbType::DBI_SQLITE> writer(nullptr, nullptr);
+        writer.session_begin(m_conversion_session, stage.c_str(), SESSION_NORMAL_OPEN);
+        if (!writer.check_error())
+            writer.sync(book);
+        if (!writer.check_error())
+            writer.prepare_close();
+        if (auto error = writer.get_error())
+            set_error(error);
+    }
+    auto backup = path + ".bak-XXXXXX";
+    g_autofree char* published_tag = nullptr;
+    bool have_backup = false;
+    if (!check_error())
+    {
+        int backup_fd = g_mkstemp(backup.data());
+        if (backup_fd >= 0)
+        {
+            have_backup = true;
+            g_close(backup_fd, nullptr);
+        }
+        g_autoptr(GFile) old_file = g_file_new_for_path(backup.c_str());
+        g_autoptr(GMappedFile) data = g_mapped_file_new(stage.c_str(), false, nullptr);
+        g_autoptr(GError) error = nullptr;
+        if (!have_backup || !data ||
+            !g_file_copy(target, old_file, G_FILE_COPY_OVERWRITE, nullptr, nullptr, nullptr, &error) ||
+            !g_file_replace_contents(target, g_mapped_file_get_contents(data),
+                g_mapped_file_get_length(data), m_conversion_etag.c_str(), false, G_FILE_CREATE_NONE,
+                &published_tag, nullptr, &error))
+            set_error(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG) ?
+                      ERR_BACKEND_MODIFIED : ERR_FILEIO_WRITE_ERROR);
+    }
+    g_unlink(stage.c_str());
+    if (check_error())
+    {
+        if (have_backup) g_unlink(backup.c_str());
+        return;
+    }
+
+    session_begin(m_conversion_session, path.c_str(), SESSION_NORMAL_OPEN);
+    if (check_error())
+    {
+        // Never roll back over another writer. Keep the original in that case.
+        g_autoptr(GMappedFile) old = g_mapped_file_new(backup.c_str(), false, nullptr);
+        g_autofree char* restored_tag = nullptr;
+        if (!old || !g_file_replace_contents(target, g_mapped_file_get_contents(old),
+            g_mapped_file_get_length(old), published_tag, false, G_FILE_CREATE_NONE,
+            &restored_tag, nullptr, nullptr))
+        {
+            set_message("The converted book could not be reopened. Original file: " + backup);
+            PWARN("Preserved the original file at %s", backup.c_str());
+            return;
+        }
+        m_conversion_etag = restored_tag;
+        g_clear_pointer(&old, g_mapped_file_unref);
+        g_unlink(backup.c_str());
+        return;
+    }
+    g_unlink(backup.c_str());
+    m_book = book;
+    m_wrote_full_book = true;
+    init_version_info();
+    m_conversion_path.clear();
+    m_conversion_session = nullptr;
+}
+
 template <DbType Type> void
 GncDbiBackend<Type>::sync(QofBook* book)
 {
@@ -935,8 +1036,17 @@ GncDbiBackend<Type>::sync(QofBook* book)
             set_error(ERR_BACKEND_READONLY);
             return;
         }
+        if (!m_conversion_path.empty())
+        {
+            get_error();
+            convert_file(book);
+            if (check_error())
+                qof_book_mark_session_dirty(book);
+            return;
+        }
         auto conn = static_cast<GncDbiSqlConnection*>(m_conn);
-        if (m_full_save_needed && !m_commit_pending && conn && conn->does_table_exist("books"))
+        if (!m_commit_pending && (m_overwrite ||
+            (m_full_save_needed && conn && conn->does_table_exist("books"))))
         {
             // Recover an interrupted rewrite or a cancelled discard without
             // creating tables over a populated database.
@@ -948,6 +1058,7 @@ GncDbiBackend<Type>::sync(QofBook* book)
         }
     }
     GncSqlBackend::sync(book);
+    if (!check_error()) m_overwrite = false;
 }
 
 template <DbType Type> void
@@ -1003,11 +1114,13 @@ GncDbiBackend<Type>::load (QofBook* book, QofBackendLoadType loadType)
             create_tables();
     }
 
-    // Initial SQL loading already reads every transaction and its splits.
-    if (m_conn)
+    // SQLite's initial load includes every split. Re-reading here can resurrect
+    // a deleted transaction or clear a pending edit while preparing Save As.
+    const bool already_loaded = Type == DbType::DBI_SQLITE && loadType == LOAD_TYPE_LOAD_ALL;
+    if (m_conn && !already_loaded)
         GncSqlBackend::load(book, loadType);
 
-    if (Type == DbType::DBI_SQLITE && !m_read_only)
+    if (Type == DbType::DBI_SQLITE && !m_read_only && !already_loaded)
         gnc_features_set_used(book, GNC_FEATURE_SQLITE3_ISO_DATES);
 
     if (GNUCASH_RESAVE_VERSION > get_table_version("Gnucash"))
@@ -1080,13 +1193,15 @@ struct SqliteSchemaObject
 };
 
 static bool
-read_sqlite_schema(dbi_conn conn, std::vector<SqliteSchemaObject>& objects)
+read_sqlite_schema(dbi_conn conn, std::vector<SqliteSchemaObject>& objects, bool overwrite = false)
 {
-    auto rows = dbi_conn_query(conn,
-        "SELECT 'DROP ' || type || ' main.' || quote(name), sql, "
+    auto rows = dbi_conn_queryf(conn,
+        "SELECT 'DROP ' || type || ' IF EXISTS main.' || quote(name), sql, "
         "CASE WHEN type='view' THEN 'SELECT * FROM main.' || quote(name) || ' LIMIT 0' ELSE '' END "
         "FROM main.sqlite_master "
-        "WHERE type IN ('index', 'trigger', 'view') AND sql IS NOT NULL ORDER BY type='trigger', rowid");
+        "WHERE (type IN ('index', 'trigger', 'view') OR (%d AND type='table' AND name != 'gnclock')) "
+        "AND name NOT GLOB 'sqlite_*' AND sql IS NOT NULL ORDER BY type='trigger', type!='table', rowid",
+        overwrite ? 1 : 0);
     if (!rows)
         return false;
     auto count = dbi_result_get_numrows(rows);
@@ -1147,6 +1262,14 @@ restore_sqlite_schema(dbi_conn conn, const std::vector<SqliteSchemaObject>& save
 template <DbType Type> void
 GncDbiBackend<Type>::safe_sync (QofBook* book)
 {
+    if constexpr (Type == DbType::DBI_SQLITE)
+    {
+        if (!m_conversion_path.empty())
+        {
+            sync(book);
+            return;
+        }
+    }
     auto conn = dynamic_cast<GncDbiSqlConnection*>(m_conn);
 
     if (m_read_only)
@@ -1179,7 +1302,7 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
     if constexpr (Type == DbType::DBI_SQLITE)
     {
         // Detach triggers before ALTER TABLE can redirect their bodies to backup tables.
-        if (!read_sqlite_schema(conn->conn(), saved_schema) ||
+        if (!read_sqlite_schema(conn->conn(), saved_schema, m_overwrite) ||
             !std::all_of(saved_schema.rbegin(), saved_schema.rend(), [&](const auto& object) {
                 return execute_sqlite_ddl(conn->conn(), object.drop);
             }))
@@ -1189,7 +1312,7 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
             return;
         }
     }
-    if (!conn->table_operation (TableOpType::backup))
+    if (!m_overwrite && !conn->table_operation (TableOpType::backup))
     {
         conn->rollback_transaction();
         LEAVE ("Failed to rename tables");
@@ -1202,7 +1325,7 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
         return;
     }
 
-    GncSqlBackend::sync(m_book);
+    GncSqlBackend::sync(book);
     if (check_error())
     {
         conn->rollback_transaction();
@@ -1212,8 +1335,8 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
     if constexpr (Type == DbType::DBI_SQLITE)
     {
         // Finish the rewrite before COMMIT so a retry only has to commit.
-        if (!conn->table_operation(TableOpType::drop_backup) ||
-            !restore_sqlite_schema(conn->conn(), saved_schema))
+        if (!m_overwrite && (!conn->table_operation(TableOpType::drop_backup) ||
+                             !restore_sqlite_schema(conn->conn(), saved_schema)))
         {
             conn->rollback_transaction();
             set_error(ERR_BACKEND_SERVER_ERR);
@@ -1227,6 +1350,8 @@ GncDbiBackend<Type>::safe_sync (QofBook* book)
             m_full_save_needed = true;
             qof_book_mark_session_dirty(book);
         }
+        else if (!m_commit_pending)
+            m_overwrite = false;
     }
     else
     {
@@ -1284,42 +1409,9 @@ GncDbiBackend<DbType::DBI_MYSQL>::safe_sync (QofBook* book)
 template<> bool
 QofDbiBackendProvider<DbType::DBI_SQLITE>::type_check(const char *uri)
 {
-    FILE* f;
-    gchar buf[51]{};
-    G_GNUC_UNUSED size_t chars_read;
-    gint status;
-    gchar* filename;
-
-    // BAD if the path is null
-    g_return_val_if_fail (uri != nullptr, FALSE);
-
-    filename = gnc_uri_get_path (uri);
-    f = g_fopen (filename, "r");
-    g_free (filename);
-
-    // OK if the file doesn't exist - new file
-    if (f == nullptr)
-    {
-        PINFO ("doesn't exist (errno=%d) -> DBI", errno);
-        return TRUE;
-    }
-
-    // OK if file has the correct header
-    chars_read = fread (buf, sizeof (buf) - 1, 1, f);
-    status = fclose (f);
-    if (status < 0)
-    {
-        PERR ("Error in fclose(): %d\n", errno);
-    }
-    if (g_str_has_prefix (buf, "SQLite format 3"))
-    {
-        PINFO ("has SQLite format string -> DBI");
-        return TRUE;
-    }
-    PINFO ("exists, does not have SQLite format string -> not DBI");
-
-    // Otherwise, BAD
-    return FALSE;
+    g_return_val_if_fail(uri != nullptr, false);
+    g_autofree char* filename = gnc_uri_get_path(uri);
+    return !g_file_test(filename, G_FILE_TEST_EXISTS) || has_sqlite_header(filename);
 }
 
 void

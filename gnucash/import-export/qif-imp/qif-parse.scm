@@ -426,8 +426,9 @@
           (cons 'comma comma-radix-regexp)
           (cons 'rational rational-regexp)
           (cons 'integer integer-regexp)))
-  (filter (lambda (fmt) (regexp-exec (assq-ref numtypes-alist fmt) value-string))
-          possible-formats))
+  (let ((text (string-trim-both value-string)))
+    (filter (lambda (fmt) (regexp-exec (assq-ref numtypes-alist fmt) text))
+            possible-formats)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;  qif-parse:parse-number/format
@@ -439,15 +440,15 @@
 ;; the following is a working refactored function
 (define (qif-parse:parse-number/format value-string format)
   (let* ((has-minus? (string-index value-string #\-))
-         (filtered-string (gnc:string-delete-chars value-string "$'+-"))
+         (filtered-string (gnc:string-delete-chars (string-trim-both value-string) "$'+-"))
          (read-string (case format
                         ((decimal) (gnc:string-delete-chars filtered-string ","))
                         ((comma) (gnc:string-replace-char
                                   (gnc:string-delete-chars filtered-string ".")
                                   #\, #\.))
                         ((integer rational) filtered-string)))
-         (num (or (string->number (string-append "#e" read-string)) 0)))
-    (if has-minus? (- num) num)))
+         (num (string->number (string-append "#e" read-string))))
+    (and num (if has-minus? (- num) num))))
 
 ;; input: list of numstrings eg "10.50" "20.54"
 ;; input: formats to test '(decimal comma integer)
@@ -465,10 +466,11 @@
 ;; list of number-strings and format -> list of numbers eg '("1,00"
 ;; "2,50" "3,99") 'comma --> '(1 5/2 399/100) this function would
 ;; formerly attempt to return #f if a list element couldn't be parsed;
-;; but in practice always returns a list, with unparsed numbers as 0.
+;; Missing optional amounts are zero. A supplied amount must parse.
 (define (qif-parse:parse-numbers/format amt-strings format)
-  (map (lambda (amt) (if amt (qif-parse:parse-number/format amt format) 0))
-       amt-strings))
+  (let ((values (map (lambda (amt) (if amt (qif-parse:parse-number/format amt format) 0))
+                     amt-strings)))
+    (and (every number? values) values)))
 
 (define (qif-parse:print-date date-list)
   (let ((tm (gnc-localtime (current-time))))

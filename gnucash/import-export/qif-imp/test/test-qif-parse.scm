@@ -216,6 +216,8 @@
 
 
 (define (test-qif-parse:parse-number/format)
+  (test-equal "whitespace preserves signed split amounts" '(25/2 -25/2)
+    (qif-parse:parse-numbers/format '(" 12.50" "-12.50 ") 'decimal))
   (test-equal "qif-parse:parse-number/format 1,23"
     123/100
     (qif-parse:parse-number/format "1,23" 'comma))
@@ -283,7 +285,7 @@
                                     'integer))
   
   (test-equal "qif-parse:parse-numbers/format 1 * 300"
-    '(1 0 300)
+    #f
     (qif-parse:parse-numbers/format '("1" "*" "300")
                                     'integer))
 

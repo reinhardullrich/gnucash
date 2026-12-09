@@ -177,7 +177,12 @@ gnc_window_set_progressbar_window (GncWindow *window)
         g_return_if_fail(GNC_WINDOW (window));
     }
 
+    if (progress_bar_hack_window)
+        g_object_remove_weak_pointer (G_OBJECT(progress_bar_hack_window),
+                                      (gpointer *)&progress_bar_hack_window);
     progress_bar_hack_window = window;
+    if (window)
+        g_object_add_weak_pointer (G_OBJECT(window), (gpointer *)&progress_bar_hack_window);
 }
 
 

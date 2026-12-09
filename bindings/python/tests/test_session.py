@@ -100,6 +100,47 @@ class TestSession(TestCase):
                 target.destroy()
                 source.destroy()
 
+    def test_xml_readonly_and_lock_takeover(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from gnucash import gnucash_core_c as core
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "book.gnucash"
+            uri = "xml://" + str(path)
+            with Session(uri, SessionOpenMode.SESSION_NEW_STORE) as initial:
+                initial.book.get_root_account().SetDescription("original")
+            before = path.read_bytes()
+            first = Session(uri)
+            reader = Session(uri, SessionOpenMode.SESSION_READ_ONLY)
+            try:
+                reader.book.get_root_account().SetDescription("read only edit")
+                with self.assertRaises(GnuCashBackendException) as failed:
+                    reader.save()
+                self.assertIn(core.ERR_BACKEND_READONLY, failed.exception.errors)
+                self.assertEqual(path.read_bytes(), before)
+            finally:
+                reader.end()
+                reader.destroy()
+            with Session(uri, SessionOpenMode.SESSION_BREAK_LOCK) as second:
+                second.book.get_root_account().SetDescription("new owner")
+                second.save()
+                saved = path.read_bytes()
+                first.book.get_root_account().SetDescription("stale edit")
+                try:
+                    with self.assertRaises(GnuCashBackendException) as failed:
+                        first.save()
+                    self.assertIn(core.ERR_BACKEND_MODIFIED, failed.exception.errors)
+                    self.assertTrue(core.qof_book_session_not_saved(first.book.instance))
+                    self.assertEqual(path.read_bytes(), saved)
+                finally:
+                    first.end()
+                    first.destroy()
+                self.assertTrue(Path(str(path) + ".LCK").exists())
+            self.assertFalse(Path(str(path) + ".LCK").exists())
+            with Session(uri) as reopened:
+                self.assertEqual(reopened.book.get_root_account().GetDescription(), "new owner")
+
     def test_app_utils_get_current_session(self):
         from gnucash import _sw_app_utils
         self.ses_instance = _sw_app_utils.gnc_get_current_session()

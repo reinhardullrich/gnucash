@@ -406,6 +406,12 @@ show_session_error (GtkWindow *parent,
         uh_oh = (response != GTK_RESPONSE_YES);
         break;
 
+    case ERR_BACKEND_MODIFIED:
+        fmt = _("Another session changed %s or took over its lock. "
+                "Use Save As to keep your edits in a separate file.");
+        gnc_error_dialog (parent, fmt, displayname);
+        break;
+
     case ERR_BACKEND_READONLY:
         fmt = _("GnuCash could not write to %s. "
                 "That database may be on a read-only file system, "

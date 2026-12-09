@@ -307,7 +307,9 @@ gnc_plugin_page_report_focus_widget (GncPluginPage *report_plugin_page)
         GtkWidget *window;
         GAction *action;
 
-        if (!priv)
+        window = gnc_plugin_page_get_window(report_plugin_page);
+        if (!GNC_IS_MAIN_WINDOW(window) || !priv->html ||
+            gnc_main_window_get_current_page(GNC_MAIN_WINDOW(window)) != report_plugin_page)
             return FALSE;
 
         /* Disable the Transaction Menu */
@@ -328,14 +330,17 @@ gnc_plugin_page_report_focus_widget (GncPluginPage *report_plugin_page)
 
         window = gnc_plugin_page_get_window (report_plugin_page);
 
-        if (window && !gnc_main_window_is_restoring_pages (GNC_MAIN_WINDOW(window)))
+        if (window && priv->html && !gnc_main_window_is_restoring_pages (GNC_MAIN_WINDOW(window)))
         {
-            GtkWidget *widget = gnc_html_get_webview (priv->html);
-
             if (!priv->loaded) // so we only do the load once
                 gnc_plugin_page_report_load_uri (report_plugin_page);
 
-            if (widget && GTK_IS_WIDGET(widget))
+            // Rendering can dispatch a tab close or select another report.
+            if (!priv->html || report_plugin_page->window != window ||
+                gnc_main_window_get_current_page(GNC_MAIN_WINDOW(window)) != report_plugin_page)
+                return FALSE;
+            GtkWidget *widget = gnc_html_get_webview(priv->html);
+            if (widget)
             {
                 if (!gtk_widget_is_focus (GTK_WIDGET(widget)))
                     gtk_widget_grab_focus (GTK_WIDGET(widget));
@@ -411,7 +416,6 @@ gnc_plugin_page_report_load_uri (GncPluginPage *page)
 {
     GncPluginPageReport *report;
     GncPluginPageReportPrivate *priv;
-    GncPluginPage *weak_page = page;
     URLType type;
     char * id_name;
     char * child_name;
@@ -420,8 +424,8 @@ gnc_plugin_page_report_load_uri (GncPluginPage *page)
 
     report = GNC_PLUGIN_PAGE_REPORT(page);
     priv = GNC_PLUGIN_PAGE_REPORT_GET_PRIVATE(report);
-    if (!priv)
-        return; // No priv means the page doesn't exist anymore.
+    if (!priv->html || !page->window)
+        return;
 
     DEBUG( "Load uri id=%d", priv->reportId );
     id_name = g_strdup_printf("id=%d", priv->reportId );
@@ -435,30 +439,32 @@ gnc_plugin_page_report_load_uri (GncPluginPage *page)
     g_free(id_name);
     g_free(child_name);
 
-    g_object_add_weak_pointer(G_OBJECT(page), (gpointer*)(&weak_page));
     gtk_widget_show_all( GTK_WIDGET(priv->container) );
 
     priv->loaded = TRUE;
 
-    // this sets the window for the progressbar
-    gnc_window_set_progressbar_window( GNC_WINDOW(page->window) );
-
-    // this sets the minimum size of the progressbar to that allocated
-    gnc_plugin_page_report_set_progressbar( page, TRUE );
-
+    auto window = GNC_WINDOW(page->window);
+    auto bar = gnc_window_get_progressbar(window);
+    gnc_window_set_progressbar_window(window);
+    if (bar)
+    {
+        g_object_ref(bar);
+        gnc_plugin_page_report_set_progressbar(page, TRUE);
+    }
     gnc_html_show_url(priv->html, type, url_location, url_label, 0);
     g_free(url_location);
+    g_free(url_label);
 
-    if (weak_page)
+    if (bar)
     {
-        gnc_plugin_page_report_set_progressbar( page, FALSE );
-        g_object_remove_weak_pointer(G_OBJECT(page), (gpointer*)(&weak_page));
+        gtk_widget_set_size_request(bar, -1, -1);
+        g_object_unref(bar);
     }
-
-    gnc_plugin_set_actions_enabled(G_ACTION_MAP(priv->action_group),
-                                   disable_during_load_actions, TRUE);
-    // this resets the window for the progressbar to nullptr
-    gnc_window_set_progressbar_window( nullptr );
+    if (priv->html && page->window)
+        gnc_plugin_set_actions_enabled(G_ACTION_MAP(priv->action_group),
+                                       disable_during_load_actions, TRUE);
+    if (gnc_window_get_progressbar_window() == window)
+        gnc_window_set_progressbar_window(nullptr);
 }
 
 /* used to capture Ctrl+Alt+PgUp/Down for tab selection */
@@ -888,9 +894,6 @@ gnc_plugin_page_report_destroy_widget(GncPluginPage *plugin_page)
 
     // Remove the page_changed signal callback
     gnc_plugin_page_disconnect_page_changed (GNC_PLUGIN_PAGE(plugin_page));
-
-    // Remove the page focus idle function if present
-    g_idle_remove_by_data (plugin_page);
 
     if (priv->component_manager_id)
     {
