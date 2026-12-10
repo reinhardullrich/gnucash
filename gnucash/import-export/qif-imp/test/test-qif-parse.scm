@@ -180,6 +180,12 @@
 
 
 (define (test-qif-parse:parse-date/format)
+  (test-equal "February 31 has no valid date format" '()
+    (qif-parse:check-date-format "02/31/2025" '(m-d-y d-m-y y-m-d y-d-m)))
+  (test-equal "non-leap February 29 is rejected" #f
+    (qif-parse:parse-date/format "02/29/2025" 'm-d-y))
+  (test-equal "valid February 29 in a short year" '(29 2 2000)
+    (qif-parse:parse-date/format "02/29/00" 'm-d-y))
 
   (test-equal "qif-parse:parse-date/format ok"
     (list 31 01 1981)
@@ -368,23 +374,48 @@
     (allocate #f '((% . "100")))))
 
 (define (test-amount-fields)
-  (define (parse fields)
+  (define (amounts xtn) (map qif-split:amount (qif-xtn:splits xtn)))
+  (define* (parse fields #:key (type "Bank") (end "\n^\n") (get amounts))
     (let* ((file (make-qif-file))
            (port (mkstemp! (string-copy "qif-amounts-XXXXXX")))
            (path (port-filename port)))
       (dynamic-wind
         (lambda ()
-          (display "!Type:Bank\nD12/31/2025\nPTest\n" port)
+          (format port "!Type:~a~%D12/31/2025~%PTest~%" type)
           (display fields port)
-          (display "\n^\n" port)
+          (display end port)
           (close-port port))
         (lambda ()
-          (qif-file:read-file file path (make-ticker-map) #f)
-          (and (null? (qif-file:parse-fields file #f))
-               (map qif-split:amount (qif-xtn:splits (car (qif-file:xtns file))))))
+          (and (null? (qif-file:read-file file path (make-ticker-map) #f))
+               (null? (qif-file:parse-fields file #f))
+               (get (car (qif-file:xtns file)))))
         (lambda () (delete-file path)))))
   (test-equal "late total must match splits" #f (parse "SFood\n$60\nSTravel\n$30\nT100"))
   (test-equal "late matching total" 100 (apply + (parse "SFood\n$60\nSTravel\n$40\nU100")))
   (test-equal "truncated total alone" #f (parse "T..."))
   (test-equal "complete U before truncated T" '(125/2) (parse "U62.50\nT..."))
-  (test-equal "complete U after truncated T" '(125/2) (parse "T...\nU62.50")))
+  (test-equal "complete U after truncated T" '(125/2) (parse "T...\nU62.50"))
+  (test-equal "trailing whitespace after a completed transaction" '(75)
+    (parse "T75" #:end "\n^\n  \n"))
+  (test-equal "unterminated final transaction" #f (parse "T75" #:end ""))
+  (test-equal "unterminated transaction before a new section" #f
+    (parse "T75" #:end "\n!Type:Cash\n"))
+  (test-equal "transaction memo after a split" "receipt 482"
+    (parse "T100\nSFood\n$100\nMreceipt 482"
+           #:get (lambda (xtn) (qif-split:memo (qif-xtn:default-split xtn)))))
+  (test-equal "new date without closing the previous transaction" #f
+    (parse "T100\nD12/30/2025\nT75"))
+  (test-equal "trade without a share quantity" #f
+    (parse "NBuy\nYExample\nI25\nT100" #:type "Invst"))
+  (test-equal "transfer of four shares at 25 without a cash total" '(100)
+    (parse "NShrsIn\nYExample\nQ4\nI25" #:type "Invst"))
+  (test-equal "purchase without total" '(100)
+    (parse "NBuy\nYExample\nQ4\nI25" #:type "Invst"))
+  (test-equal "purchase with commission" '(102)
+    (parse "NBuy\nYExample\nQ4\nI25\nO2" #:type "Invst"))
+  (test-equal "sale with commission" '(24)
+    (parse "NSell\nYExample\nQ1\nI25\nO1" #:type "Invst"))
+  (test-equal "explicit total has precedence" '(98)
+    (parse "NBuy\nYExample\nQ4\nI25\nT98" #:type "Invst"))
+  (test-equal "unknown price and total" #f
+    (parse "NBuy\nYExample\nQ4" #:type "Invst")))

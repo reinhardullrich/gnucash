@@ -490,7 +490,21 @@
       (for-each qif-split:set-amount! splits values)
       #t)
     (if (not default)
-        (assign! amounts)
+        (let* ((action (qif-xtn:action self))
+               (shares (qif-xtn:num-shares self))
+               (price (qif-xtn:share-price self))
+               (transfer? (memq action '(shrsin shrsout)))
+               (trade? (memq action '(buy buyx sell sellx reinvint reinvdiv reinvsg
+                                          reinvsh reinvmd reinvlg))))
+          (if (and (not (qif-split:amount (car splits)))
+                   (or trade? (and transfer? price)))
+              (and shares price
+                   (let ((gross (* shares price))
+                         (fee (or (qif-xtn:commission self) 0)))
+                     (assign! (list (if (memq action '(sell sellx shrsout))
+                                        (- gross fee)
+                                        (+ gross fee))))))
+              (assign! amounts)))
         (let ((total (and (qif-split:amount default) (car amounts))))
           ;; Some writers reverse the signs on all explicit split amounts.
           (define (allocations sign)

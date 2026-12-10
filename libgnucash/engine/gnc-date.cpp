@@ -717,6 +717,46 @@ normalize_format (const std::string& format)
     return normalized;
 }
 
+// A locale's %y can consume just the first two digits of a four-digit year.
+static char*
+scan_date_fields(const char* text, const char* format, struct tm* parts)
+{
+    auto fmt = normalize_format(format);
+    auto end = strptime(text, fmt.c_str(), parts);
+    auto year = fmt.find("%y");
+    if ((!end || *end) && year != std::string::npos)
+    {
+        fmt.replace(year, 2, "%Y");
+        struct tm full{};
+        auto rest = strptime(text, fmt.c_str(), &full);
+        if (rest && !*rest)
+        {
+            *parts = full;
+            return rest;
+        }
+    }
+    return end;
+}
+
+gboolean
+qof_scan_date_complete(const char* text, GDate* result)
+{
+    if (!text || !*text) return FALSE;
+    struct tm parts{};
+    auto end = scan_date_fields(text, qof_date_format_get_string(dateFormat), &parts);
+    if (!end || *end) return FALSE;
+    int year = parts.tm_year + 1900;
+    if (year < 100)
+    {
+        auto now = GncDate().year_month_day().year;
+        year += ((now + 50 - year) / 100) * 100;
+    }
+    auto month = static_cast<GDateMonth>(parts.tm_mon + 1);
+    if (!g_date_valid_dmy(parts.tm_mday, month, year)) return FALSE;
+    if (result) g_date_set_dmy(result, parts.tm_mday, month, year);
+    return TRUE;
+}
+
 /* Convert a string into  day, month and year integers
 
     Convert a string into  day / month / year integers according to
@@ -743,7 +783,8 @@ static gboolean
 qof_scan_date_internal (const char *buff, int *day, int *month, int *year,
                         QofDateFormat which_format)
 {
-    char *dupe, *tmp, *first_field, *second_field, *third_field;
+    g_autofree char *dupe = nullptr;
+    char *tmp, *first_field, *second_field, *third_field;
     int iday, imonth, iyear;
     int now_day, now_month, now_year;
     struct tm *now, utc;
@@ -813,12 +854,11 @@ qof_scan_date_internal (const char *buff, int *day, int *month, int *year,
             struct tm thetime;
             /* Parse time string. */
             memset(&thetime, -1, sizeof(struct tm));
-            char *strv = strptime (buff, normalize_format(GNC_D_FMT).c_str(),
-                                   &thetime);
+            char *strv = scan_date_fields(buff, GNC_D_FMT, &thetime);
 
             if (third_field)
             {
-                if (!strv) // Parse failed, continuing gives the wrong result.
+                if (!strv || *strv) // Do not accept a partially parsed date.
                     return FALSE;
 
                 /* Easy.  All three values were parsed. */
@@ -908,8 +948,6 @@ qof_scan_date_internal (const char *buff, int *day, int *month, int *year,
         }
         break;
     }
-
-    g_free (dupe);
 
     if ((imonth == 0) || (iday == 0))
         return FALSE;

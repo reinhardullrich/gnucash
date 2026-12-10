@@ -62,6 +62,7 @@ class TestSession(TestCase):
 
 
     def test_xml_successive_saves_keep_each_revision(self):
+        import os
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
@@ -73,6 +74,9 @@ class TestSession(TestCase):
                 for edit in ("first", "second", "third"):
                     account.SetDescription(edit)
                     writer.save()
+                    if edit == "first":
+                        # The next backup inherits this mtime when it is hard-linked.
+                        os.utime(path, (946684800, 946684800))
 
             def read_description(bookfile):
                 reader = Session("xml://" + str(bookfile), SessionOpenMode.SESSION_READ_ONLY)

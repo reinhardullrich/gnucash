@@ -31,6 +31,7 @@
 (use-modules (gnucash core-utils))
 (use-modules (gnucash utilities))
 (use-modules (gnucash engine))
+(use-modules (gnucash app-utils date-utilities))
 (use-modules (gnucash qif-import qif-guess-map))
 (use-modules (gnucash string))
 (use-modules (srfi srfi-1))
@@ -266,12 +267,15 @@
 ;;  list of possible date formats, return the list of formats
 ;;  that this date string could actually be.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(define (valid-qif-date? day month year)
+  (and (integer? year) (<= 1 year 9999)
+       (integer? month) (<= 1 month 12)
+       (integer? day) (<= 1 day (gnc:days-in-month month year))))
+
 (define (parse-check-date-format match possible-formats)
   (define (date? d m y ys)
-    (and (number? d) (<= 1 d 31)
-         (number? m) (<= 1 m 12)
-         (number? y) (or (not (= 4 (string-length ys)))
-                         (> y 1930))))
+    (and (number? y) (or (not (= 4 (string-length ys))) (> y 1930))
+         (valid-qif-date? d m (qif-parse:fix-year ys 50))))
   (let* ((date-parts (list (match:substring match 1)
                            (match:substring match 2)
                            (match:substring match 3)))
@@ -341,9 +345,6 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (define (qif-parse:parse-date/format date-string dateformat)
-  (define (date? d m y)
-    (and (number? d) (<= 1 d 31)
-         (number? m) (<= 1 m 12)))
   (let* ((rmatch (regexp-exec qif-date-compiled-rexp date-string))
          (date-parts
           (if rmatch
@@ -375,7 +376,7 @@
             (m (list-ref numeric-date-parts mm))
             (y (qif-parse:fix-year (list-ref date-parts yy) 50)))
         (cond
-         ((date? d m y) (list d m y))
+         ((valid-qif-date? d m y) (list d m y))
          (else (gnc:warn "qif-parse:parse-date/format: format is " dateformat
                          " but date is [" date-string "].") #f))))
 

@@ -11,6 +11,7 @@
   (test-begin "test-qif-merge-groups")
   (test-gnc:account-tree-get-transactions)
   (test-gnc:account-tree-find-duplicates)
+  (test-stock-split-import)
   (test-end "test-qif-merge-groups"))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -110,3 +111,55 @@
 
     (teardown)))
 
+
+
+(define (test-stock-split-import)
+  (let* ((book (gnc-get-current-book))
+         (root (gnc-get-current-root-account))
+         (table (gnc-commodity-table-get-table book))
+         (eur (gnc-commodity-table-lookup table "CURRENCY" "EUR"))
+         (stocks (make-hash-table)))
+    (hash-set! stocks "Example" (gnc-commodity-table-insert table
+      (gnc-commodity-new book "Example" "NASDAQ" "EX" "" 10000)))
+    (define (convert records)
+      (let* ((file (make-qif-file))
+             (port (mkstemp! (string-copy "qif-investment-XXXXXX")))
+             (path (port-filename port))
+             (accts (make-hash-table))
+             (categories (make-hash-table))
+             (memos (make-hash-table)))
+        (dynamic-wind
+          (lambda ()
+            (display "!Account\nNBroker\nTInvst\n^\n!Type:Invst\n" port)
+            (display records port)
+            (close-port port))
+          (lambda ()
+            (and (null? (qif-file:read-file file path (make-ticker-map) #f))
+                 (null? (qif-file:parse-fields file #f))
+                 (begin
+                   (qif-dialog:make-account-display (list file) accts '())
+                   (qif-dialog:make-category-display (list file) categories '())
+                   (qif-dialog:make-memo-display (list file) memos '())
+                   (qif-import:qif-to-gnc (list file) accts categories memos stocks
+                                          (gnc-commodity-get-printname eur) #\n #f))))
+          (lambda () (delete-file path)))))
+    (let ((buy "D12/15/2025\nNBuy\nYExample\nQ4\nI25\nT100\n^\n")
+          (split "D12/20/2025\nNStkSplit\nYExample\nQ20\n^\n"))
+      (let* ((quotes "!Type:Prices\n\"EX\",71,\"12/30/2025\"\n^\n")
+             (pricedb (gnc-pricedb-get-db book))
+             (count-before (gnc-pricedb-get-num-prices pricedb))
+             (staged (convert (string-append buy quotes))))
+        (test-equal "preview leaves the price database untouched" count-before
+          (gnc-pricedb-get-num-prices pricedb))
+        (qif-import:qif-to-gnc-undo staged)
+        (test-equal "cancel preserves the original prices" count-before
+          (gnc-pricedb-get-num-prices pricedb))
+        (gnc:account-tree-catenate-and-merge root (convert (string-append buy quotes)))
+        (test-equal "apply records the purchase price and the historical quote"
+          (+ 2 count-before) (gnc-pricedb-get-num-prices pricedb)))
+      (gnc:account-tree-catenate-and-merge root (convert split))
+      (test-equal "2-for-1 on four previously imported shares" 8
+        (xaccAccountGetBalance (gnc-account-lookup-by-name root "Example")))
+      (test-equal "unrepresentable unsplit cash amount" 'split-amount
+        (convert "D12/21/2025\nNBuy\nYExample\nQ1\nT0.004\n^\n")))
+    (teardown)))

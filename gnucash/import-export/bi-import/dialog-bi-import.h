@@ -37,6 +37,11 @@
 
 G_BEGIN_DECLS
 
+extern const gchar gnc_bi_semicolon[];
+extern const gchar gnc_bi_comma[];
+extern const gchar gnc_bi_semicolon_quoted[];
+extern const gchar gnc_bi_comma_quoted[];
+
 // model
 enum bi_import_model_columns
 {
@@ -52,6 +57,7 @@ enum _bi_import_result
     RESULT_OPEN_FAILED,
     RESULT_ERROR_IN_REGEXP,
     RESULT_READ_FAILED,
+    RESULT_INVALID_CSV,
 };
 typedef enum _bi_import_result bi_import_result;
 

@@ -278,8 +278,50 @@
                                         (lambda (a b)
                                           (> (length (qif-file:xtns a))
                                              (length (qif-file:xtns b))))))
+           (has-stock-splits?
+            (any (lambda (file) (any (lambda (xtn) (eq? 'stksplit (qif-xtn:action xtn)))
+                                     (qif-file:xtns file)))
+                 qif-files-list))
+           (split-accounts (make-hash-table))
+           (split-ratios (make-hash-table))
+           (import-order (make-hash-table))
+           (priced-transactions '())
            (work-to-do 0)
            (work-done 0))
+      ;; Use only surviving imported transactions when duplicates have been pruned.
+      (define (apply-stock-splits!)
+        (hash-for-each
+         (lambda (name acct)
+           (let ((saved (gnc-account-lookup-by-full-name old-root name))
+                 (imported (gnc-numeric-zero)))
+             (define (earlier? a b)
+               (let ((ta (xaccSplitGetParent a)) (tb (xaccSplitGetParent b)))
+                 (if (= (xaccTransGetDate ta) (xaccTransGetDate tb))
+                     (< (hash-ref import-order (gncTransGetGUID ta))
+                        (hash-ref import-order (gncTransGetGUID tb)))
+                     (< (xaccTransGetDate ta) (xaccTransGetDate tb)))))
+             (for-each
+              (lambda (item)
+                (let* ((txn (xaccSplitGetParent item))
+                       (event (hash-ref split-ratios (gncTransGetGUID txn))))
+                  (cond
+                   ((not event) (set! imported (n+ imported (xaccSplitGetAmount item))))
+                   ((equal? (gncSplitGetGUID item) (gncSplitGetGUID (car event)))
+                    (let* ((prior (if (null? saved) imported
+                                      (n+ imported (xaccAccountGetBalanceAsOfDate
+                                                    saved (1+ (xaccTransGetDate txn))))))
+                           (after (n* prior (caddr event))))
+                      (xaccTransBeginEdit txn)
+                      (xaccSplitSetAmount item after)
+                      (xaccSplitSetAmount (cadr event) (n- prior))
+                      (xaccTransCommitEdit txn)
+                      (set! imported (n+ imported (nsub after prior))))))))
+              (stable-sort (xaccAccountGetSplitList acct) earlier?))))
+         split-accounts))
+      (define (record-stock-split! near far acct ratio)
+        (hash-set! split-accounts (gnc-account-get-full-name acct) acct)
+        (hash-set! split-ratios (gncTransGetGUID (xaccSplitGetParent near))
+                   (list near far ratio)))
       ;; Log any errors
       (define (errorproc message)
         (if (string? message)
@@ -307,11 +349,10 @@
        (lambda (file)
          (for-each
           (lambda (xtn)
-            (when (and (qif-xtn:default-split xtn)
-                       (any (lambda (split)
-                              (not (integer? (* (qif-split:amount split)
-                                                (gnc-commodity-get-fraction default-currency)))))
-                            (qif-xtn:splits xtn)))
+            (define (representable? amount)
+              (integer? (* amount (gnc-commodity-get-fraction default-currency))))
+            (unless (and (every (compose representable? qif-split:amount) (qif-xtn:splits xtn))
+                         (representable? (or (qif-xtn:commission xtn) 0)))
               (let ((msg (G_ "A split amount cannot be represented in the selected currency.")))
                 (errorproc msg)
                 (throw 'split-amount msg))))
@@ -449,9 +490,6 @@
             ;; Update the progress.
             (update-progress)
 
-            ;; xaccTransCommitEdit will delete the transaction if
-            ;; there aren't at least 2 splits and that will cause a
-            ;; UAF in xaccTransRecordPrice. See https://bugs.gnucash.org/show_bug.cgi?id=799420
             (let ((splits (qif-xtn:splits xtn)))
               (if (not (or (qif-xtn:mark xtn) (null? splits)))
                 ;; Convert into a GnuCash transaction.
@@ -464,7 +502,7 @@
                   (xaccTransSetCurrency gnc-xtn default-currency)
 
                   ;; Build the transaction.
-                  (qif-import:qif-xtn-to-gnc-xtn xtn qif-file gnc-xtn
+                  (qif-import:qif-xtn-to-gnc-xtn xtn record-stock-split! gnc-xtn
                                                  gnc-acct-hash
                                                  qif-acct-map
                                                  qif-cat-map
@@ -472,94 +510,64 @@
                                                  transaction-status-pref
                                                  progress-dialog)
 
-                  ;; rebalance and commit everything
-                  (xaccTransCommitEdit gnc-xtn)
-                  (xaccTransRecordPrice gnc-xtn PRICE-SOURCE-SPLIT-IMPORT)))))
+                  (when has-stock-splits?
+                    (hash-set! import-order (gncTransGetGUID gnc-xtn) work-done))
+                  ;; A duplicate may be discarded before Apply. Keep only its GUID.
+                  (when (and (not (eq? (qif-xtn:action xtn) 'stksplit))
+                             (any (compose xaccAccountIsPriced xaccSplitGetAccount)
+                                  (xaccTransGetSplitList gnc-xtn)))
+                    (set! priced-transactions (cons (gncTransGetGUID gnc-xtn) priced-transactions)))
+                  (xaccTransCommitEdit gnc-xtn)))))
           (qif-file:xtns qif-file)))
        sorted-qif-files-list)
 
-      ;; Add prices
-      (let ((pricedb (gnc-pricedb-get-db (gnc-get-current-book)))
-            (symbol-hash (make-symbol-hash stock-map))
-            (sorted-prices '())
-            (pruned-prices '())
-            (pruned-price-count 0)
-            (commodity #f)
-            (current-symbol " invalid symbol "))
-
-        ;; Let's combine all the prices and sort them; it
-        ;;  is slightly more efficient to do them by symbol and
-        ;;  tidies up error reporting on missing symbols
+      ;; Prices belong to the book, outside the disposable import account tree.
+      (let* ((book (gnc-get-current-book))
+             (pricedb (gnc-pricedb-get-db book))
+             (symbols (make-symbol-hash stock-map))
+             (quotes '())
+             (duplicates 0))
         (for-each
-          (lambda (qif-file)
-            (set! sorted-prices (append sorted-prices (qif-file:prices qif-file))))
+         (lambda (file)
+           (for-each
+            (lambda (price)
+              (let* ((symbol (qif-price:symbol price))
+                     (commodity (hash-ref symbols symbol)))
+                (cond
+                 ((not commodity)
+                  (errorproc (format #f (G_ "Warning: cannot find commodity for symbol ~a.") symbol)))
+                 ((duplicate-price? pricedb commodity default-currency price)
+                  (set! duplicates (1+ duplicates)))
+                 (else (set! quotes (cons (cons commodity price) quotes)))))
+              (update-progress))
+            (qif-file:prices file)))
          qif-files-list)
+        (when (positive? duplicates)
+          (errorproc (format #f (G_ "Warning: skipped ~a prices on days that already had prices.")
+                             duplicates)))
+        (set-object-property!
+         new-root 'qif-record-prices!
+         (lambda ()
+           (for-each
+            (lambda (guid)
+              (let ((txn (xaccTransLookup guid book)))
+                (unless (null? txn)
+                  (xaccTransRecordPrice txn PRICE-SOURCE-SPLIT-IMPORT))))
+            (reverse priced-transactions))
+           (for-each
+            (match-lambda
+              ((commodity . quote-record)
+               (unless (duplicate-price? pricedb commodity default-currency quote-record)
+                 (let ((price (gnc-price-create book)))
+                   (when (false-if-exception
+                          (qif-price-to-gnc-price quote-record price default-currency commodity #f))
+                     (gnc-pricedb-add-price pricedb price))
+                   (gnc-price-unref price)))))
+            (reverse quotes)))))
 
-        (set! sorted-prices (sort sorted-prices
-          (lambda (a b)
-            (string-ci<? (qif-price:symbol a) (qif-price:symbol b)))))
-
-        (gnc-pricedb-begin-edit pricedb)
-        ;; Turning off bulk update avoids an n^2 performance
-        ;;  cost, but also turns off duplicate checking
-        (gnc-pricedb-set-bulk-update pricedb #t)
-
-        (if progress-dialog
-            (gnc-progress-dialog-set-sub progress-dialog
-                (string-append (G_ "Discarding duplicate prices"))))
-
-        ;; Prune duplicate records before inserting
-        (for-each
-          (lambda (price)
-            (if (not (string-ci=? current-symbol (qif-price:symbol price)))
-                (begin
-                  (set! current-symbol (qif-price:symbol price))
-                  (set! commodity (hash-ref symbol-hash current-symbol))
-
-                  (if (equal? commodity #f)
-                      (qif-import:log progress-dialog
-                          "qif-import:qif-to-gnc"
-                          (G_ (format #f "Warning: cannot find commodity for symbol ~a." current-symbol))))))
-            (if (not (equal? commodity #f))
-                (if (not (duplicate-price? pricedb commodity default-currency price))
-                    (set! pruned-prices (cons price pruned-prices))
-                    (set! pruned-price-count (+ 1 pruned-price-count))))
-            (update-progress))
-         sorted-prices)
-        (set! pruned-prices (reverse pruned-prices))
-
-        (if progress-dialog
-            (begin
-                (if (> pruned-price-count 0)
-                    (qif-import:log progress-dialog
-                        "qif-import:qif-to-gnc"
-                        (G_ (format #f "Warning: skipped ~a prices on days that already had prices." pruned-price-count))))
-
-                (gnc-progress-dialog-set-sub progress-dialog
-                    (string-append (G_ "Adding prices")))))
-
-        ;; Reset and run again, this time to actually add prices
-        (set! current-symbol " -- unknown --")
-        (for-each
-          (lambda (price)
-            (if (not (string-ci=? current-symbol (qif-price:symbol price)))
-                (begin
-                  (set! current-symbol (qif-price:symbol price))
-                  (set! commodity (hash-ref symbol-hash current-symbol))))
-
-            (if (not (equal? commodity #f))
-                (let* ((gnc-price (gnc-price-create (gnc-get-current-book)))
-                       ;; We skip any bad price results, instead of crashing the whole process
-                       (okay (false-if-exception
-                           (qif-price-to-gnc-price price gnc-price
-                               default-currency commodity progress-dialog))))
-                  (if okay (gnc-pricedb-add-price pricedb gnc-price))
-                  (gnc-price-unref gnc-price)))
-            (update-progress))
-         pruned-prices)
-
-        (gnc-pricedb-commit-edit pricedb))
-
+      (when has-stock-splits?
+        (apply-stock-splits!)
+        (set-object-property! new-root 'qif-apply-stock-splits! apply-stock-splits!))
       ;; Finished.
       (if progress-dialog
           (gnc-progress-dialog-set-value progress-dialog 1))
@@ -581,7 +589,7 @@
 ;; a gnucash transaction structure.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(define (qif-import:qif-xtn-to-gnc-xtn qif-xtn qif-file gnc-xtn
+(define (qif-import:qif-xtn-to-gnc-xtn qif-xtn record-stock-split! gnc-xtn
                                        gnc-acct-hash
                                        qif-acct-map qif-cat-map qif-memo-map
                                        transaction-status-pref
@@ -878,21 +886,9 @@
              (xaccSplitSetValue gnc-far-split xtn-amt)
              (xaccSplitSetAmount gnc-far-split xtn-amt))
 
-            ;; stock splits: QIF just specifies the split ratio, not
-            ;; the number of shares in and out, so we have to fetch
-            ;; the number of shares from the security account
-
-            ;; FIXME : this could be wrong.  Make sure the
-            ;; share-amount is at the correct time.
             ((stksplit)
-             (let* ((splitratio (n/ num-shares (gnc-numeric-create 10 1)))
-                    (in-shares
-                     (xaccAccountGetBalance near-acct))
-                    (out-shares (n* in-shares splitratio)))
-               (xaccSplitSetAmount gnc-near-split out-shares)
-               (xaccSplitSetAmount gnc-far-split (n- in-shares))
-               (xaccSplitSetValue gnc-near-split (n- split-amt))
-               (xaccSplitSetValue gnc-far-split split-amt))))
+             (xaccSplitSetValue gnc-near-split (n- split-amt))
+             (xaccSplitSetValue gnc-far-split split-amt)))
 
           (case (qif-split:matching-cleared (car (qif-xtn:splits qif-xtn)))
             ((cleared) (xaccSplitSetReconcile gnc-far-split #\c))
@@ -924,6 +920,9 @@
                 (xaccSplitSetParent gnc-far-split gnc-xtn)
                 (xaccSplitSetAccount gnc-far-split far-acct)
 
+                (when (eq? qif-action 'stksplit)
+                  (record-stock-split! gnc-near-split gnc-far-split near-acct
+                                       (n/ num-shares (gnc-numeric-create 10 1))))
                 (if commission-split
                     (begin
                       (xaccSplitSetParent commission-split gnc-xtn)
@@ -1402,17 +1401,10 @@
 ;; Is there already a price for this commodity?
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 (define (duplicate-price? pricedb commodity currency qif-price)
-  (let* ((qif-date (qif-price:date qif-price))
-         (time64 (qif-date-to-time64 qif-date))
-         (tm (gnc-localtime time64))
-         (near-price (gnc-pricedb-lookup-nearest-before-t64 pricedb commodity currency time64))
-         (near-tm (gnc-localtime (gnc-price-get-time64 near-price)))
-         (dupe #f))
-    (if (and (equal? (tm:year tm) (tm:year near-tm))
-             (equal? (tm:mon tm) (tm:mon near-tm))
-             (equal? (tm:mday tm) (tm:mday near-tm)))
-        (set! dupe #t))
-  dupe))
+  (let ((existing (gnc-pricedb-lookup-day-t64
+                   pricedb commodity currency (qif-date-to-time64 (qif-price:date qif-price)))))
+    (and (not (null? existing))
+         (begin (gnc-price-unref existing) #t))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; qif-date-to-time64

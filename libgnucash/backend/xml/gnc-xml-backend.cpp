@@ -834,7 +834,11 @@ GncXmlBackend::remove_old_files ()
     if (!dir)
         return;
 
-    auto now = gnc_time (NULL);
+    const auto policy = gnc_prefs_get_file_retention_policy();
+    const auto retention_days = gnc_prefs_get_file_retention_days();
+    const auto cutoff = gnc_time(nullptr) - static_cast<time64>(retention_days) * 86400;
+    g_autofree char* cutoff_stamp = policy == XML_RETAIN_DAYS && retention_days > 0
+        ? gnc_print_time64(cutoff, "%Y%m%d%H%M%S") : nullptr;
     const char* dent;
     while ((dent = g_dir_read_name (dir)) != NULL)
     {
@@ -917,28 +921,20 @@ GncXmlBackend::remove_old_files ()
         /* The file is a backup or log file. Check the user's retention preference
          * to determine if we should keep it or not
          */
-        if (gnc_prefs_get_file_retention_policy () == XML_RETAIN_NONE)
+        if (policy == XML_RETAIN_NONE)
         {
             PINFO ("remove stale file: %s  - reason: preference XML_RETAIN_NONE", name);
             g_unlink (name);
         }
-        else if ((gnc_prefs_get_file_retention_policy () == XML_RETAIN_DAYS) &&
-                 (gnc_prefs_get_file_retention_days () > 0))
+        else if (policy == XML_RETAIN_DAYS && retention_days > 0 &&
+                 g_stat(name, &statbuf) == 0 && statbuf.st_mtime <= cutoff)
         {
-            int days;
-
-            /* Is the backup file old enough to delete */
-            if (g_stat (name, &statbuf) != 0)
+            // A hard-linked backup inherits the book's mtime. Its name dates the backup.
+            const char* stamp = name + m_fullpath.size() + 1;
+            if (g_str_has_suffix(name, GNC_LOGFILE_EXT) ||
+                (cutoff_stamp && strncmp(stamp, cutoff_stamp, 14) <= 0))
             {
-                g_free (name);
-                continue;
-            }
-            days = (int) (difftime (now, statbuf.st_mtime) / 86400);
-
-            PINFO ("file retention = %d days", gnc_prefs_get_file_retention_days ());
-            if (days >= gnc_prefs_get_file_retention_days ())
-            {
-                PINFO ("remove stale file: %s  - reason: more than %d days old", name, days);
+                PINFO ("remove stale file: %s  - reason: retention period expired", name);
                 g_unlink (name);
             }
         }

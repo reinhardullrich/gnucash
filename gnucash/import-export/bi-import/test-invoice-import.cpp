@@ -39,12 +39,16 @@ TEST(InvoiceImport, InvalidAmountRejectsWholeInvoice)
     append("invalid discount", "2", "25", "5x");
     auto unknown_tax = append("invalid tax", "1", "25", "");
     gtk_list_store_set(store, &unknown_tax, TAXABLE, "yes", TAX_TABLE, "Unknown", -1);
+    auto bad_flag = append("bad taxable flag", "1", "25", "");
+    gtk_list_store_set(store, &bad_flag, TAXABLE, "yesterday", -1);
+    bad_flag = append("bad tax included flag", "1", "25", "");
+    gtk_list_store_set(store, &bad_flag, TAXINCLUDED, "ues", -1);
     append("valid", "", "25", "0");
     g_autoptr(GString) info = g_string_new(nullptr);
     guint fixed{}, ignored{};
     char type[] = "INVOICE";
     gnc_bi_import_fix_bis(store, &fixed, &ignored, info, type);
-    EXPECT_EQ(5u, ignored);
+    EXPECT_EQ(7u, ignored);
     GtkTreeIter remaining;
     auto model = GTK_TREE_MODEL(store);
     ASSERT_EQ(1, gtk_tree_model_iter_n_children(model, nullptr));
@@ -84,4 +88,47 @@ TEST(InvoiceImport, LongItemStaysOnOneRow)
     gtk_tree_model_get(GTK_TREE_MODEL(store), &iter, DESC, &desc, PRICE, &price, -1);
     EXPECT_STREQ(description.c_str(), desc);
     EXPECT_STREQ("75", price);
+}
+
+TEST(InvoiceImport, QuotedRecordsPreserveNotesAndRejectIncompleteInvoices)
+{
+    g_autofree char* path = nullptr;
+    auto fd = g_file_open_tmp("gnc-quoted-invoice-XXXXXX", &path, nullptr);
+    ASSERT_GE(fd, 0);
+    g_close(fd, nullptr);
+    GType types[N_COLUMNS];
+    for (auto& type : types) type = G_TYPE_STRING;
+    g_autoptr(GtkListStore) store = gtk_list_store_newv(N_COLUMNS, types);
+    for (char separator : {';', ','})
+    {
+        auto pattern = separator == ';' ? gnc_bi_semicolon_quoted : gnc_bi_comma_quoted;
+        std::string csv;
+        for (const char* field : {"INV", "", "C1", "", "\"PO \"\"A\"\"\"", "", "\"first\r\nsecond\"",
+                                  "", "Service", "1", "75", "", "", "", "no", "no", "", "", "", "", "", ""})
+        {
+            if (!csv.empty()) csv += separator;
+            csv += field;
+        }
+        csv += "\r\n";
+        ASSERT_TRUE(g_file_set_contents(path, csv.c_str(), csv.size(), nullptr));
+        ASSERT_EQ(RESULT_OK, gnc_bi_import_read_file(path, pattern, store, 0, nullptr));
+        auto model = GTK_TREE_MODEL(store);
+        GtkTreeIter iter;
+        ASSERT_TRUE(gtk_tree_model_get_iter_first(model, &iter));
+        g_autofree char *description = nullptr, *notes = nullptr, *price = nullptr;
+        gtk_tree_model_get(model, &iter, DESC, &description, NOTES, &notes, PRICE, &price, -1);
+        EXPECT_STREQ("first\nsecond", description);
+        EXPECT_STREQ("PO \"A\"", notes);
+        EXPECT_STREQ("75", price);
+        gtk_list_store_clear(store);
+
+        for (const char* bad_row : {"\"unterminated", "too few columns"})
+        {
+            auto broken = csv + bad_row;
+            ASSERT_TRUE(g_file_set_contents(path, broken.c_str(), broken.size(), nullptr));
+            EXPECT_EQ(RESULT_INVALID_CSV, gnc_bi_import_read_file(path, pattern, store, 0, nullptr));
+            EXPECT_EQ(0, gtk_tree_model_iter_n_children(model, nullptr));
+        }
+    }
+    g_unlink(path);
 }

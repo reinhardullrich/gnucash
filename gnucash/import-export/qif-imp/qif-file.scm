@@ -87,6 +87,7 @@
           (last-seen-account-name #f)
           (default-split #f)
           (first-xtn #f)
+          (pending-transaction? #f)
           (ignore-accounts #f)
           (private-retval '())
           (line-num 0)
@@ -165,9 +166,11 @@
           (let line-loop ()
             (set! line (read-delimited delimiters))
             (set! line-num (+ 1 line-num))
-            (if (and (not (eof-object? line))
-                     (not (string=? line "")))
-                (begin
+            (cond
+             ((and pending-transaction?
+                   (or (eof-object? line) (string-prefix? "!" line)))
+              (myfail (G_ "A transaction is missing its closing ^ line.")))
+             ((and (not (eof-object? line)) (not (string-null? line)))
                   ;; Add to the bytes-read tally.
                   (set! bytes-read
                         (+ bytes-read 1 (string-length line)))
@@ -263,10 +266,14 @@
 
                         ((type:bank type:cash type:ccard type:invst type:port
                           #{type:oth a}#  #{type:oth l}# #{type:oth s}#)
+                         (unless (char-whitespace? tag)
+                           (set! pending-transaction? (not (eq? tag #\^))))
                          (case tag
                            ;; D : transaction date
                            ((#\D)
-                            (qif-xtn:set-datestr! current-xtn value))
+                            (if (qif-xtn:datestr current-xtn)
+                                (myfail (G_ "A transaction is missing its closing ^ line."))
+                                (qif-xtn:set-datestr! current-xtn value)))
 
                            ;; T : total amount
                            ((#\T)
@@ -309,8 +316,8 @@
 
                            ;; M : memo
                            ((#\M)
-                            (if default-split
-                                (qif-split:set-memo! default-split value)))
+                            (qif-split:set-memo!
+                             (or default-split (qif-xtn:default-split current-xtn)) value))
 
                            ;; I : share price (stock transactions)
                            ((#\I)
@@ -563,9 +570,8 @@
                       (line-loop)))
 
                 ;; ...and this is if we read a null or eof line.
-                (if (and (not abort-read)
-                         (not (eof-object? line)))
-                    (line-loop))))) #:encoding "UTF-8")
+             ((and (not abort-read) (not (eof-object? line)))
+              (line-loop))))) #:encoding "UTF-8")
 
       ;; Reverse the transaction list so xtns are in the same order that
       ;; they appeared in the file.  This is important in a few cases.
@@ -972,6 +978,19 @@
        update-progress #f)
       (finish-sub)
 
+      (every
+       (lambda (xtn)
+         (let ((action (qif-xtn:action xtn)) (shares (qif-xtn:num-shares xtn)))
+           (or (not (memq action '(buy buyx sell sellx shrsin shrsout stksplit
+                                       reinvint reinvdiv reinvsg reinvsh reinvmd reinvlg)))
+               (and shares (not (zero? shares)))
+               (begin
+                 (add-error 'num-shares
+                            (format #f (G_ "A nonzero share quantity is required for ‘~a’.")
+                                    (or (qif-xtn:payee xtn) "")))
+                 #f))))
+       (qif-file:xtns self))
+
       ;; Commissions; assume this is 10% of the transaction effort.
       (start-sub 0.1)
       (check-and-parse-field
@@ -1248,14 +1267,20 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (define (qif-file:parse-price-line line)
-  (define (remove-punctuation s) (string-trim-both s char-set:punctuation))
+  (define (unquote field)
+    (let ((text (string-trim-both field)))
+      (cond ((and (> (string-length text) 1)
+                  (string-prefix? "\"" text) (string-suffix? "\"" text))
+             (substring text 1 (1- (string-length text))))
+            ((string-index text #\") #f)
+            (else text))))
   (and (string? line)
        (match (string-split line #\,)
-         (((= remove-punctuation symbol) (= gnc-numeric-from-string value) (= remove-punctuation date))
+         (((= unquote symbol) (= gnc-numeric-from-string value) (= unquote date))
           (cond
-           ((string-null? symbol) #f)
+           ((or (not symbol) (string-null? symbol)) #f)
            ((not value) #f)
-           ((string-null? date) #f)
+           ((or (not date) (string-null? date)) #f)
            (else
             (let ((xtn (make-qif-price)))
               (qif-price:set-symbol! xtn symbol)

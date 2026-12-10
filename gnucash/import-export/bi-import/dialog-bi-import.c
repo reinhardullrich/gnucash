@@ -61,18 +61,32 @@
 #include "dialog-invoice.h"
 #include "business-gnome-utils.h"
 
-// this helper macro takes a regexp match and fills the model
-#define FILL_IN_HELPER(match_name,column) \
-            temp = g_match_info_fetch_named (match_info, match_name); \
-            if (temp) \
-            { \
-                g_strstrip( temp ); \
-                gtk_list_store_set (store, &iter, column, temp, -1); \
-                g_free (temp); \
-            } else gtk_list_store_set (store, &iter, column, "", -1);
+const gchar gnc_bi_semicolon[] = "^(\\x{FEFF})?(?<id>[^;]*);(?<date_opened>[^;]*);(?<owner_id>[^;]*);(?<billing_id>[^;]*);(?<notes>[^;]*);(?<date>[^;]*);(?<desc>[^;]*);(?<action>[^;]*);(?<account>[^;]*);(?<quantity>[^;]*);(?<price>[^;]*);(?<disc_type>[^;]*);(?<disc_how>[^;]*);(?<discount>[^;]*);(?<taxable>[^;]*);(?<taxincluded>[^;]*);(?<tax_table>[^;]*);(?<date_posted>[^;]*);(?<due_date>[^;]*);(?<account_posted>[^;]*);(?<memo_posted>[^;]*);(?<accu_splits>[^;]*)$";
+const gchar gnc_bi_comma[] = "^(\\x{FEFF})?(?<id>[^,]*),(?<date_opened>[^,]*),(?<owner_id>[^,]*),(?<billing_id>[^,]*),(?<notes>[^,]*),(?<date>[^,]*),(?<desc>[^,]*),(?<action>[^,]*),(?<account>[^,]*),(?<quantity>[^,]*),(?<price>[^,]*),(?<disc_type>[^,]*),(?<disc_how>[^,]*),(?<discount>[^,]*),(?<taxable>[^,]*),(?<taxincluded>[^,]*),(?<tax_table>[^,]*),(?<date_posted>[^,]*),(?<due_date>[^,]*),(?<account_posted>[^,]*),(?<memo_posted>[^,]*),(?<accu_splits>[^,]*)$";
+const gchar gnc_bi_semicolon_quoted[] = "^(\\x{FEFF})?((?<id>[^\";]*)|\"(?<id>[^\"]*)\");((?<date_opened>[^\";]*)|\"(?<date_opened>[^\"]*)\");((?<owner_id>[^\";]*)|\"(?<owner_id>[^\"]*)\");((?<billing_id>[^\";]*)|\"(?<billing_id>[^\"]*)\");((?<notes>[^\";]*)|\"(?<notes>([^\"]|\"\")*)\");((?<date>[^\";]*)|\"(?<date>[^\"]*)\");((?<desc>[^\";]*)|\"(?<desc>([^\"]|\"\")*)\");((?<action>[^\";]*)|\"(?<action>[^\"]*)\");((?<account>[^\";]*)|\"(?<account>[^\"]*)\");((?<quantity>[^\";]*)|\"(?<quantity>[^\"]*)\");((?<price>[^\";]*)|\"(?<price>[^\"]*)\");((?<disc_type>[^\";]*)|\"(?<disc_type>[^\"]*)\");((?<disc_how>[^\";]*)|\"(?<disc_how>[^\"]*)\");((?<discount>[^\";]*)|\"(?<discount>[^\"]*)\");((?<taxable>[^\";]*)|\"(?<taxable>[^\"]*)\");((?<taxincluded>[^\";]*)|\"(?<taxincluded>[^\"]*)\");((?<tax_table>[^\";]*)|\"(?<tax_table>[^\"]*)\");((?<date_posted>[^\";]*)|\"(?<date_posted>[^\"]*)\");((?<due_date>[^\";]*)|\"(?<due_date>[^\"]*)\");((?<account_posted>[^\";]*)|\"(?<account_posted>[^\"]*)\");((?<memo_posted>[^\";]*)|\"(?<memo_posted>[^\"]*)\");((?<accu_splits>[^\";]*)|\"(?<accu_splits>[^\"]*)\")$";
+const gchar gnc_bi_comma_quoted[] = "^(\\x{FEFF})?((?<id>[^\",]*)|\"(?<id>[^\"]*)\"),((?<date_opened>[^\",]*)|\"(?<date_opened>[^\"]*)\"),((?<owner_id>[^\",]*)|\"(?<owner_id>[^\"]*)\"),((?<billing_id>[^\",]*)|\"(?<billing_id>[^\"]*)\"),((?<notes>[^\",]*)|\"(?<notes>([^\"]|\"\")*)\"),((?<date>[^\",]*)|\"(?<date>[^\"]*)\"),((?<desc>[^\",]*)|\"(?<desc>([^\"]|\"\")*)\"),((?<action>[^\",]*)|\"(?<action>[^\"]*)\"),((?<account>[^\",]*)|\"(?<account>[^\"]*)\"),((?<quantity>[^\",]*)|\"(?<quantity>[^\"]*)\"),((?<price>[^\",]*)|\"(?<price>[^\"]*)\"),((?<disc_type>[^\",]*)|\"(?<disc_type>[^\"]*)\"),((?<disc_how>[^\",]*)|\"(?<disc_how>[^\"]*)\"),((?<discount>[^\",]*)|\"(?<discount>[^\"]*)\"),((?<taxable>[^\",]*)|\"(?<taxable>[^\"]*)\"),((?<taxincluded>[^\",]*)|\"(?<taxincluded>[^\"]*)\"),((?<tax_table>[^\",]*)|\"(?<tax_table>[^\"]*)\"),((?<date_posted>[^\",]*)|\"(?<date_posted>[^\"]*)\"),((?<due_date>[^\",]*)|\"(?<due_date>[^\"]*)\"),((?<account_posted>[^\",]*)|\"(?<account_posted>[^\"]*)\"),((?<memo_posted>[^\",]*)|\"(?<memo_posted>[^\"]*)\"),((?<accu_splits>[^\",]*)|\"(?<accu_splits>[^\"]*)\")$";
+
+// Decode doubled quotes while the capture still identifies a quoted CSV field.
+static void
+store_field(GtkListStore *store, GtkTreeIter *iter, GMatchInfo *match, const char *name, gint column)
+{
+    g_autofree char *value = g_match_info_fetch_named(match, name);
+    gint start;
+    if (value && g_match_info_fetch_named_pos(match, name, &start, NULL) && start > 0 &&
+        g_match_info_get_string(match)[start - 1] == '"')
+    {
+        char *out = value;
+        for (const char *in = value; *in; ++in)
+        {
+            if (*in == '"' && in[1] == '"') ++in;
+            *out++ = *in;
+        }
+        *out = '\0';
+    }
+    gtk_list_store_set(store, iter, column, value ? g_strstrip(value) : "", -1);
+}
 
 static QofLogModule log_module = G_LOG_DOMAIN; //G_LOG_BUSINESS;
-static char * un_escape(char *str);
 
 /** \brief Imports a csv file with invoice data into a GtkListStore.
 
@@ -106,7 +120,6 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
     // regexp
     char *line = NULL;
     gchar *line_utf8 = NULL;
-    gchar *temp = NULL;
     GMatchInfo *match_info;
     GError *err;
     GRegex *regexpat;
@@ -156,6 +169,13 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
     stats->ignored_lines = g_string_new (NULL);
     g_io_channel_set_encoding(input, NULL, NULL);
     g_io_channel_set_line_term(input, "\n", 1);
+    gboolean quoted_csv = g_str_equal(parser_regexp, gnc_bi_semicolon_quoted) ||
+                          g_str_equal(parser_regexp, gnc_bi_comma_quoted);
+    gboolean standard_csv = quoted_csv || g_str_equal(parser_regexp, gnc_bi_semicolon) ||
+                            g_str_equal(parser_regexp, gnc_bi_comma);
+    gboolean in_quotes = FALSE;
+    gboolean invalid_csv = FALSE;
+    g_autoptr(GString) record = g_string_new(NULL);
     gsize length;
     GIOStatus status = G_IO_STATUS_NORMAL;
     while ((max_rows == 0 || stats->n_imported + stats->n_ignored < max_rows) &&
@@ -169,6 +189,22 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
         }
         while (length && (line[length-1] == '\n' || line[length-1] == '\r'))
             line[--length] = '\0';
+
+        if (quoted_csv)
+        {
+            for (const char *p = line; *p; ++p)
+                if (*p == '"') in_quotes = !in_quotes;
+            g_string_append_len(record, line, length);
+            if (in_quotes)
+            {
+                g_string_append_c(record, '\n');
+                g_free(line);
+                continue;
+            }
+            g_free(line);
+            line = g_string_free(g_steal_pointer(&record), FALSE);
+            record = g_string_new(NULL);
+        }
 
         // if the line doesn't conform to UTF-8, try a default charcter set
         // conversion based on locale
@@ -196,33 +232,35 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
 
             // fill in the values
             gtk_list_store_append (store, &iter);
-            FILL_IN_HELPER ("id", ID); /* FIXME: Should "id" be translated? I don't think so. */
-            FILL_IN_HELPER ("date_opened", DATE_OPENED);
-            FILL_IN_HELPER ("owner_id", OWNER_ID);
-            FILL_IN_HELPER ("billing_id", BILLING_ID);
-            FILL_IN_HELPER ("notes", NOTES);
+            store_field (store, &iter, match_info, "id", ID); /* FIXME: Should "id" be translated? I don't think so. */
+            store_field (store, &iter, match_info, "date_opened", DATE_OPENED);
+            store_field (store, &iter, match_info, "owner_id", OWNER_ID);
+            store_field (store, &iter, match_info, "billing_id", BILLING_ID);
+            store_field (store, &iter, match_info, "notes", NOTES);
 
-            FILL_IN_HELPER ("date", DATE);
-            FILL_IN_HELPER ("desc", DESC);
-            FILL_IN_HELPER ("action", ACTION);
-            FILL_IN_HELPER ("account", ACCOUNT);
-            FILL_IN_HELPER ("quantity", QUANTITY);
-            FILL_IN_HELPER ("price", PRICE);
-            FILL_IN_HELPER ("disc_type", DISC_TYPE);
-            FILL_IN_HELPER ("disc_how", DISC_HOW);
-            FILL_IN_HELPER ("discount", DISCOUNT);
-            FILL_IN_HELPER ("taxable", TAXABLE);
-            FILL_IN_HELPER ("taxincluded", TAXINCLUDED);
-            FILL_IN_HELPER ("tax_table", TAX_TABLE);
+            store_field (store, &iter, match_info, "date", DATE);
+            store_field (store, &iter, match_info, "desc", DESC);
+            store_field (store, &iter, match_info, "action", ACTION);
+            store_field (store, &iter, match_info, "account", ACCOUNT);
+            store_field (store, &iter, match_info, "quantity", QUANTITY);
+            store_field (store, &iter, match_info, "price", PRICE);
+            store_field (store, &iter, match_info, "disc_type", DISC_TYPE);
+            store_field (store, &iter, match_info, "disc_how", DISC_HOW);
+            store_field (store, &iter, match_info, "discount", DISCOUNT);
+            store_field (store, &iter, match_info, "taxable", TAXABLE);
+            store_field (store, &iter, match_info, "taxincluded", TAXINCLUDED);
+            store_field (store, &iter, match_info, "tax_table", TAX_TABLE);
 
-            FILL_IN_HELPER ("date_posted", DATE_POSTED);
-            FILL_IN_HELPER ("due_date", DUE_DATE);
-            FILL_IN_HELPER ("account_posted", ACCOUNT_POSTED);
-            FILL_IN_HELPER ("memo_posted", MEMO_POSTED);
-            FILL_IN_HELPER ("accu_splits", ACCU_SPLITS);
+            store_field (store, &iter, match_info, "date_posted", DATE_POSTED);
+            store_field (store, &iter, match_info, "due_date", DUE_DATE);
+            store_field (store, &iter, match_info, "account_posted", ACCOUNT_POSTED);
+            store_field (store, &iter, match_info, "memo_posted", MEMO_POSTED);
+            store_field (store, &iter, match_info, "accu_splits", ACCU_SPLITS);
         }
         else
         {
+            // An unrecognized row may belong to a partially read invoice.
+            invalid_csv = standard_csv && line_utf8[strspn(line_utf8, " \t")] != '\0';
             // ignore line
             stats->n_ignored++;
             g_string_append (stats->ignored_lines, line_utf8);
@@ -233,15 +271,16 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
         if (line_utf8 != line)
             g_free (line_utf8);
         g_free (line);
+        if (invalid_csv) break;
     }
 
     g_regex_unref (regexpat);
     regexpat = 0;
-    if (status != G_IO_STATUS_NORMAL && status != G_IO_STATUS_EOF)
+    if (invalid_csv || in_quotes || (status != G_IO_STATUS_NORMAL && status != G_IO_STATUS_EOF))
     {
         gtk_list_store_clear(store);
         g_string_free(stats->ignored_lines, TRUE);
-        return RESULT_READ_FAILED;
+        return invalid_csv || (in_quotes && status == G_IO_STATUS_EOF) ? RESULT_INVALID_CSV : RESULT_READ_FAILED;
     }
 
     if (stats == &stats_fallback)
@@ -266,11 +305,11 @@ parse_entry_field (GtkListStore *store, GtkTreeIter *iter, gint column, const gc
 
 /** \brief Adjusts and validates invoice import data.
 
- Replaces missing or invalid data with defaults:
+ Replaces missing data with defaults:
  - if quantity is not set, default to 1
- - if date_opened is not set or invalid, default to today
- - if date is not set or invalid, default to date_opened
- - if due date is not set or invalid, default to date_posted
+ - if date_opened is not set, default to today
+ - if date is not set, default to date_opened
+ - if due date is not set, default to date_posted
 
  Validates the import data; any error causes all rows of the same invoice
  to be deleted from the import data:
@@ -393,33 +432,20 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
             if (strlen(date_posted) != 0)
             {
                 // Validate the date posted and due date.
-                if (!isDateValid(date_posted))
+                if (!qof_scan_date_complete(date_posted, NULL))
                 {
-                    // Invalid date posted in first row of invoice, ignore the invoice
                     ignore_invoice = TRUE;
-                    g_string_append_printf (info,
-                                            _("Row %d, invoice %s/%u: %s is not a valid posting date.\n"),
-                                            row, id, invoice_line, date_posted);
-
-                    // Verify the due date.
-                    if (!isDateValid(due_date))
-                    {
-                        // Invalid due date in first row of invoice, without valid posting date to substitute.
-                        g_string_append_printf (info,
-                                                _("Row %d, invoice %s/%u: %s is not a valid due date.\n"),
-                                                row, id, invoice_line, due_date);
-                    }
+                    g_string_append_printf(info, _("Row %d: invalid posting date ‘%s’.\n"), row, date_posted);
                 }
-                else
+                if (!*due_date)
                 {
-                    // Verify the due date.
-                    if (!isDateValid(due_date))
-                    {
-                        // Fix this by using the date posted.
-                        gtk_list_store_set (store, &iter, DUE_DATE,
-                                            date_posted, -1);
-                        row_fixed = TRUE;
-                    }
+                    gtk_list_store_set(store, &iter, DUE_DATE, date_posted, -1);
+                    row_fixed = TRUE;
+                }
+                else if (!qof_scan_date_complete(due_date, NULL))
+                {
+                    ignore_invoice = TRUE;
+                    g_string_append_printf(info, _("Row %d: invalid due date ‘%s’.\n"), row, due_date);
                 }
 
             // Validate account posted.
@@ -460,7 +486,7 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
             }
 
             // Verify the date opened.
-            if(!isDateValid(date_opened))
+            if (!*date_opened)
             {
                 // Fix this by using the current date.
                 gchar temp[20];
@@ -468,15 +494,23 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
                 g_date_clear (&date, 1);
                 gnc_gdate_set_today (&date);
                 g_date_strftime (temp, 20, date_format_string, &date);    // Create a user specified date string.
+                g_free(date_opened);
+                date_opened = g_strdup(temp);
                 gtk_list_store_set (store, &iter, DATE_OPENED,
                                     temp, -1);
                 row_fixed = TRUE;
+            }
+            else if (!qof_scan_date_complete(date_opened, NULL))
+            {
+                ignore_invoice = TRUE;
+                g_string_append_printf(info, _("Row %d: invalid opening date ‘%s’.\n"), row, date_opened);
             }
         }
 
         // Validate and fix item data for each row.
 
         g_autofree gchar *taxable = NULL;
+        g_autofree gchar *taxincluded = NULL;
         g_autofree gchar *tax_table = NULL;
         // Get item data.
         gtk_tree_model_get (GTK_TREE_MODEL (store), &iter,
@@ -484,11 +518,17 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
                             ACCOUNT, &account,
                             QUANTITY, &quantity,
                             PRICE, &price,
-                            TAXABLE, &taxable, TAX_TABLE, &tax_table,
+                            TAXABLE, &taxable, TAXINCLUDED, &taxincluded, TAX_TABLE, &tax_table,
                             DISCOUNT, &discount, -1);
 
 
-        if (tax_table && *tax_table && taxable && text2bool(taxable) &&
+        if (text2bool(taxable) < 0 || text2bool(taxincluded) < 0)
+        {
+            ignore_invoice = TRUE;
+            g_string_append_printf(info, _("Row %d: invalid tax flag ‘%s’.\n"), row,
+                                   text2bool(taxable) < 0 ? taxable : taxincluded);
+        }
+        if (tax_table && *tax_table && text2bool(taxable) == TRUE &&
             !gncTaxTableLookupByName(gnc_get_current_book(), tax_table))
         {
             ignore_invoice = TRUE;
@@ -539,14 +579,19 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
             }
 
             // Verify the item date
-            if(!isDateValid(date))
+            if (!*date)
             {
-                // Invalid item date, replace with date opened
+                // An omitted item date inherits the opening date.
                 gtk_list_store_set (store, &iter, DATE,
                                     date_opened, -1);
                 row_fixed = TRUE;
             }
 
+            else if (!qof_scan_date_complete(date, NULL))
+            {
+                ignore_invoice = TRUE;
+                g_string_append_printf(info, _("Row %d: invalid item date ‘%s’.\n"), row, date);
+            }
         }
         if (row_fixed) ++fixed_for_invoice;
 
@@ -665,7 +710,7 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
     guint dummy;
     GncInvoice *invoice;
     GncEntry *entry;
-    gint day, month, year;
+    GDate parsed_date;
     GncOwner *owner;
     Account *acc = NULL;
     enum update {YES = GTK_RESPONSE_YES, NO = GTK_RESPONSE_NO, NOT_ASKED = GTK_RESPONSE_NONE} update;
@@ -753,11 +798,10 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
                                           gnc_search_customer_on_id (book, owner_id));
                 gncInvoiceSetOwner (invoice, owner);
                 gncInvoiceSetCurrency (invoice, gncOwnerGetCurrency (owner));	// Set the invoice currency based on the owner
-                qof_scan_date (date_opened, &day, &month, &year);
+                qof_scan_date_complete(date_opened, &parsed_date);
                 gncInvoiceSetDateOpened (invoice,
-                                         gnc_dmy2time64 (day, month, year));
+                                         gnc_time64_get_day_start_gdate(&parsed_date));
                 gncInvoiceSetBillingID (invoice, billing_id ? billing_id : "");
-                notes = un_escape(notes);
                 gncInvoiceSetNotes (invoice, notes ? notes : "");
                 gncInvoiceSetActive (invoice, TRUE);
                 //if (g_ascii_strcasecmp(type,"INVOICE"))gncInvoiceSetBillTo( invoice, billto );
@@ -820,17 +864,10 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
         // Add entry to invoice/bill
         entry = gncEntryCreate (book);
         gncEntryBeginEdit(entry);
-        qof_scan_date (date, &day, &month, &year);
-        {
-            GDate *date = g_date_new_dmy(day, month, year);
-            gncEntrySetDateGDate (entry, date);
-            g_date_free (date);
-        }
+        qof_scan_date_complete(date, &parsed_date);
+        gncEntrySetDateGDate(entry, &parsed_date);
         today = gnc_time (NULL);
         gncEntrySetDateEntered(entry, today);
-        // Remove escaped quotes
-        desc = un_escape(desc);
-        notes = un_escape(notes);
         gncEntrySetDescription (entry, desc);
         gncEntrySetAction (entry, action);
         gncEntrySetQuantity (entry, gnc_numeric_from_string (quantity));
@@ -891,10 +928,6 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
                 gboolean auto_pay;
                 time64 p_date, d_date;
                 guint curr_count;
-                gboolean scan_date_r;
-                scan_date_r = qof_scan_date (date_posted, &day, &month, &year);
-                DEBUG("Invoice %s is marked to be posted because...", id);
-                DEBUG("qof_scan_date = %d", scan_date_r);
                 if (g_ascii_strcasecmp (type, "INVOICE") == 0)
                     auto_pay = gnc_prefs_get_bool (GNC_PREFS_GROUP_INVOICE, GNC_PREF_AUTO_PAY);
                 else
@@ -911,13 +944,13 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
                     // Check if the currencies match
                     if(gncInvoiceGetCurrency(invoice) == gnc_account_get_currency_or_parent(acc))
                     {
-                        qof_scan_date (date_posted, &day, &month, &year);
-                        p_date = gnc_dmy2time64 (day, month, year);
-                        qof_scan_date (due_date, &day, &month, &year);
-                        d_date = gnc_dmy2time64 (day, month, year);
+                        qof_scan_date_complete(date_posted, &parsed_date);
+                        p_date = gnc_time64_get_day_start_gdate(&parsed_date);
+                        qof_scan_date_complete(due_date, &parsed_date);
+                        d_date = gnc_time64_get_day_start_gdate(&parsed_date);
                         gncInvoicePostToAccount (invoice, acc, p_date, d_date,
                                              memo_posted,
-                                             text2bool (accumulatesplits),
+                                             text2bool (accumulatesplits) == TRUE,
                                              auto_pay);
                         PWARN("Invoice %s posted",id);
                         invoice_posted = TRUE;
@@ -983,27 +1016,4 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
     g_free (accumulatesplits);
 
     g_string_free (running_id, TRUE);
-}
-
-/* Change any escaped quotes ("") to (")
- * @param char* String to be modified
- * @return char* Modified string.
-*/
-static char*
-un_escape(char *str)
-{
-    gchar quote = '"';
-    gchar *newStr = NULL, *tmpstr = str;
-    int n = strlen (str), i;
-    newStr = g_malloc (n + 1);
-    memset (newStr, 0, n + 1);
-
-    for (i = 0; *tmpstr != '\0'; ++i, ++tmpstr)
-    {
-        newStr[i] = *tmpstr == quote ? *(++tmpstr) : *(tmpstr);
-        if (*tmpstr == '\0')
-            break;
-    }
-    g_free (str);
-    return newStr;
 }

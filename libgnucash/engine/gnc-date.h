@@ -508,6 +508,11 @@ size_t qof_print_date_time_buff (char * buff, size_t len, time64 secs);
  */
 gboolean qof_scan_date (const char *buff, int *day, int *month, int *year);
 
+/** Parse an entire calendar date in the configured format and reject invalid days.
+ * Pass NULL for result to validate without returning a date. */
+gboolean qof_scan_date_complete(const char *text, GDate *result);
+
+
 // @}
 
 /* ======================================================== */

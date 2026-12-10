@@ -63,6 +63,12 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (define (test-price-parse)
+  (for-each
+   (lambda (symbol)
+     (let ((price (qif-file:parse-price-line (format #f "\"~a\",71,\"12/30/2025\"" symbol))))
+       (test-equal "preserve the complete security symbol" symbol (qif-price:symbol price))))
+   '(".EX" "^EX" "EX-" "EX"))
+
   (let ((parsed (qif-file:parse-price-line "\"ABC\",1.0,\"1/1/04\""))
         (model (make-qif-price)))
     (qif-price:set-symbol! model "ABC")

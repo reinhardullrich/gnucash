@@ -192,6 +192,10 @@
 ;;  duplicated accounts.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 (define (gnc:account-tree-catenate-and-merge old-root new-root)
+  (let ((apply-splits! (object-property new-root 'qif-apply-stock-splits!)))
+    (when apply-splits! (apply-splits!)))
+  (let ((record-prices! (object-property new-root 'qif-record-prices!)))
+    (when record-prices! (record-prices!)))
   ;; stuff the new accounts into the old account tree and merge the accounts
   (gnc-account-join-children old-root new-root)
   (xaccAccountBeginEdit new-root)

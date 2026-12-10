@@ -24,45 +24,19 @@
 #endif
 
 #include "dialog-bi-import-helper.h"
-#include <ctype.h>
-#include <time.h>
-#ifndef HAVE_STRPTIME
-#include <strptime.h>
-#endif
 
-//! \brief helper function
-gboolean text2bool( const gchar *text )
+// A blank flag is the CSV default. Reject unknown spellings before posting.
+gint
+text2bool (const gchar *text)
 {
-    gboolean erg = FALSE;
-    gchar *temp;
-
-    if (!text)
-        return erg;
-
-    temp = g_strdup( text );
-    g_strstrip( temp );
-    if ((g_ascii_strncasecmp( temp, "y",1 ) == 0) || (g_ascii_strncasecmp( temp, "t",1 ) == 0) ||
-            (g_ascii_strcasecmp( temp, "1" ) == 0) || (g_ascii_strcasecmp( temp, "x" ) == 0))
-        erg = TRUE;
-    g_free( temp );
-    return erg;
-}
-
-
-//! \brief helper function
-// Try to make a valid tm using the user set date format.  Return false if it fails.
-gboolean
-isDateValid(char * date_string)
-{
-    char  *tmp;
-    const gchar* date_format_string = qof_date_format_get_string (qof_date_format_get()); // Get the user set date format string
-    
-    struct tm time_struct;
-    memset(&time_struct, 0, sizeof(struct tm));
-
-   tmp = strptime(date_string, date_format_string, &time_struct);
-   if (tmp == NULL) return FALSE;
-   return TRUE; 
+    static const char *yes[] = {"y", "yes", "t", "true", "1", "x"};
+    static const char *no[] = {"n", "no", "f", "false", "0"};
+    if (!text || !*text) return FALSE;
+    for (guint i = 0; i < G_N_ELEMENTS(yes); ++i)
+        if (!g_ascii_strcasecmp(text, yes[i])) return TRUE;
+    for (guint i = 0; i < G_N_ELEMENTS(no); ++i)
+        if (!g_ascii_strcasecmp(text, no[i])) return FALSE;
+    return -1;
 }
 
 //! \brief helper function

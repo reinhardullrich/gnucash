@@ -1272,6 +1272,23 @@ test_qof_scan_date (void)
     g_assert_cmpint (mo, ==, tm.tm_mon + 1);
     g_assert_cmpint (yr, ==, tm.tm_year + 1900);
 
+    setlocale(LC_TIME, "C");
+    GDate parsed;
+    /* Format the date through the C locale to keep the test platform-independent. */
+    tm_set_dmy(&tm, 2025, 2, 28);
+    g_autoptr(GString) full_format = g_string_new(GNC_D_FMT);
+    g_string_replace(full_format, "%y", "%Y", 1);
+    strftime(buff, sizeof buff, full_format->str, &tm);
+    g_assert_true(qof_scan_date(buff, &day, &mo, &yr));
+    g_assert_cmpint(yr, ==, 2025);
+    g_assert_true(qof_scan_date_complete(buff, &parsed));
+    g_assert_cmpint(g_date_get_year(&parsed), ==, 2025);
+
+    qof_date_format_set(QOF_DATE_FORMAT_US);
+    g_assert_false(qof_scan_date_complete("02/31/2025", NULL));
+    g_assert_false(qof_scan_date_complete("02/28/2025extra", NULL));
+    g_assert_true(qof_scan_date_complete("02/29/2024", NULL));
+    qof_date_format_set(QOF_DATE_FORMAT_LOCALE);
     setlocale (LC_TIME, locale);
     g_free (locale);
 }
