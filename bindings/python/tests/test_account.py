@@ -1,7 +1,7 @@
 from unittest import main
 from datetime import datetime
 from gnucash import Book, Account, Split, GncCommodity, GncNumeric, \
-    Transaction
+    Transaction, ACCT_TYPE_STOCK
 
 from test_book import BookSession
 
@@ -30,6 +30,41 @@ class TestAccount(AccountSession):
         SPLIT = Split(self.book)
         self.assertTrue(self.account.insert_split(SPLIT))
         self.assertTrue(self.account.remove_split(SPLIT))
+
+    def test_stock_split_cash_out(self):
+        stock = self.account
+        stock.SetType(ACCT_TYPE_STOCK)
+        shares = GncCommodity(self.book, 'Test Stock', 'NASDAQ', 'TEST', '', 10000)
+        stock.SetCommodity(self.table.insert(shares))
+        cash = Account(self.book)
+        cash.SetCommodity(self.currency)
+
+        purchase = Transaction(self.book)
+        purchase.BeginEdit()
+        purchase.SetCurrency(self.currency)
+        purchase.SetDate(1, 12, 2025)
+        for account, amount, value in ((stock, 10, 200), (cash, -200, -200)):
+            split = Split(self.book)
+            split.SetAccount(account)
+            split.SetParent(purchase)
+            split.SetAmount(GncNumeric(amount))
+            split.SetValue(GncNumeric(value))
+        purchase.CommitEdit()
+
+        for day, distribution, expected in ((2, -2, 8), (3, -8, 0)):
+            txn = Transaction(self.book)
+            txn.BeginEdit()
+            txn.SetCurrency(self.currency)
+            txn.SetDate(day, 12, 2025)
+            split = Split(self.book)
+            split.SetParent(txn)
+            split.SetAccount(stock)
+            split.SetAmount(GncNumeric(distribution))
+            split.MakeStockSplit()
+            txn.CommitEdit()
+            self.assertEqual(stock.GetBalance().to_fraction(), expected)
+            self.assertEqual(split.GetBalance().to_fraction(), expected)
+        self.assertEqual(stock.GetBalanceAsOfDate(datetime(2025, 12, 2, 23)).to_fraction(), 8)
 
     def test_assignlots(self):
         abc = GncCommodity(self.book, 'ABC Fund',

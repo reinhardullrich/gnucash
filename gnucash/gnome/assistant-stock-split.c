@@ -220,8 +220,6 @@ refresh_details_page (StockSplitInfo *info)
 
     gnc_amount_edit_set_print_info (GNC_AMOUNT_EDIT (info->distribution_edit),
                                     print_info);
-    gnc_amount_edit_set_fraction (GNC_AMOUNT_EDIT (info->distribution_edit),
-                                  xaccAccountGetCommoditySCU (account));
 
     commodity = xaccAccountGetCommodity (account);
     book = gnc_account_get_book (account);
@@ -266,8 +264,44 @@ gnc_stock_split_assistant_details_prepare (GtkAssistant *assistant,
     StockSplitInfo *info = user_data;
 
     refresh_details_page(info);
+    gtk_assistant_set_page_complete (assistant, gtk_assistant_get_nth_page (assistant, 2),
+                                     gnc_stock_split_assistant_details_complete (assistant, info));
 }
 
+
+static const char *
+validate_position (gnc_numeric balance, gnc_numeric amount)
+{
+    if (gnc_numeric_zero_p (balance))
+        return _("There are no shares in this account on the split date.");
+
+    gnc_numeric remaining = gnc_numeric_add (balance, amount, GNC_DENOM_AUTO, GNC_HOW_RND_NEVER);
+    if (gnc_numeric_check (remaining) ||
+        (gnc_numeric_positive_p (balance) && gnc_numeric_negative_p (remaining)) ||
+        (gnc_numeric_negative_p (balance) && gnc_numeric_positive_p (remaining)))
+        return _("The distribution exceeds the position on the split date.");
+    return NULL;
+}
+
+/* Read the expression before the amount widget can round it to account units. */
+static const char *
+validate_distribution (StockSplitInfo *info, gnc_numeric *amount)
+{
+    if (!info->acct ||
+        gnc_amount_edit_expr_is_valid (GNC_AMOUNT_EDIT (info->distribution_edit),
+                                       amount, TRUE, NULL) != 0 ||
+        gnc_numeric_zero_p (*amount))
+        return _("Enter a nonzero share distribution.");
+
+    int scu = xaccAccountGetCommoditySCU (info->acct);
+    *amount = gnc_numeric_convert (*amount, scu, GNC_HOW_RND_NEVER);
+    if (gnc_numeric_check (*amount))
+        return _("The share distribution cannot be represented exactly in this account.");
+
+    time64 date = gnc_date_edit_get_date (GNC_DATE_EDIT (info->date_edit));
+    gnc_numeric balance = xaccAccountGetBalanceAsOfDate (info->acct, gnc_time64_get_day_end (date));
+    return validate_position (balance, *amount);
+}
 
 gboolean
 gnc_stock_split_assistant_details_complete (GtkAssistant *assistant,
@@ -279,13 +313,10 @@ gnc_stock_split_assistant_details_complete (GtkAssistant *assistant,
     gnc_numeric amount;
     gint result;
 
-    result = gnc_amount_edit_expr_is_valid (GNC_AMOUNT_EDIT (info->distribution_edit),
-                                            &amount, TRUE, NULL);
-    if ( result != 0)
-        return FALSE; /* Parsing error or field is empty */
-
-    if (gnc_numeric_zero_p (amount))
-        return FALSE; /* field value is 0 */
+    const char *error = validate_distribution (info, &amount);
+    gtk_widget_set_tooltip_text (info->distribution_edit, error);
+    if (error)
+        return FALSE;
 
     currency = gnc_currency_edit_get_currency (GNC_CURRENCY_EDIT(info->price_currency_edit));
     print_info = gnc_commodity_print_info (currency, FALSE);
@@ -352,9 +383,13 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
     account = info->acct;
     g_return_if_fail (account != NULL);
 
-    amount = gnc_amount_edit_get_amount
-             (GNC_AMOUNT_EDIT (info->distribution_edit));
-    g_return_if_fail (!gnc_numeric_zero_p (amount));
+    const char *error = validate_distribution (info, &amount);
+    if (error)
+    {
+        gtk_assistant_set_current_page (assistant, 2);
+        gnc_error_dialog (GTK_WINDOW (assistant), "%s", error);
+        return;
+    }
 
     date = gnc_date_edit_get_date (GNC_DATE_EDIT (info->date_edit));
     gnc_commodity *currency = gnc_default_currency ();
@@ -392,6 +427,7 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
     xaccTransBeginEdit (trans);
 
     xaccTransSetCurrency (trans, currency);
+    xaccTransSetDateEnteredSecs (trans, gnc_time (NULL));
     xaccTransSetDatePostedSecsNormalized (trans, date);
 
     {
@@ -403,19 +439,37 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
 
     split = xaccMallocSplit (gnc_get_current_book ());
 
+    xaccTransAppendSplit (trans, split);
+    gnc_set_num_action (NULL, split, NULL, C_("Action Column", "Split"));
+
+    /* A numbered trade on the same day may sort after the new distribution. */
+    gnc_numeric prior_balance = gnc_numeric_zero ();
+    GList *splits = xaccAccountGetSplitList (account);
+    for (GList *item = g_list_last (splits); item; item = item->prev)
+    {
+        if (xaccSplitOrder (item->data, split) < 0)
+        {
+            prior_balance = xaccSplitGetBalance (item->data);
+            break;
+        }
+    }
+    g_list_free (splits);
+    error = validate_position (prior_balance, amount);
+    if (error)
+    {
+        xaccTransDestroy (trans);
+        xaccTransCommitEdit (trans);
+        gnc_resume_gui_refresh ();
+        gtk_assistant_set_current_page (assistant, 2);
+        gnc_error_dialog (GTK_WINDOW (assistant), "%s", error);
+        return;
+    }
+
     xaccAccountBeginEdit (account);
     account_commits = g_list_prepend (NULL, account);
-
-    xaccTransAppendSplit (trans, split);
-
     xaccAccountInsertSplit (account, split);
-
     xaccSplitSetAmount (split, amount);
     xaccSplitMakeStockSplit (split);
-    /* Set split-action with gnc_set_num_action which is the same as
-     * xaccSplitSetAction with these arguments */
-
-    gnc_set_num_action (NULL, split, NULL, C_("Action Column", "Split"));
 
     amount = gnc_amount_edit_get_amount (GNC_AMOUNT_EDIT (info->price_edit));
     if (gnc_numeric_positive_p (amount))
@@ -535,8 +589,7 @@ gnc_stock_split_details_valid_cb (GtkWidget *widget, gpointer user_data)
 {
     StockSplitInfo *info = user_data;
     GtkAssistant *assistant = GTK_ASSISTANT(info->window);
-    gint num = gtk_assistant_get_current_page (assistant);
-    GtkWidget *page = gtk_assistant_get_nth_page (assistant, num);
+    GtkWidget *page = gtk_assistant_get_nth_page (assistant, 2);
 
     gtk_assistant_set_page_complete (assistant, page,
                                      gnc_stock_split_assistant_details_complete (assistant, user_data));
@@ -643,6 +696,7 @@ gnc_stock_split_assistant_create (StockSplitInfo *info)
         gtk_grid_attach (GTK_GRID(table), date, 1, 0, 1, 1);
         gtk_widget_show (date);
         info->date_edit = date;
+        g_signal_connect (date, "date_changed", G_CALLBACK (gnc_stock_split_details_valid_cb), info);
 
         label = GTK_WIDGET(gtk_builder_get_object(builder, "date_label"));
         gnc_date_make_mnemonic_target (GNC_DATE_EDIT(date), label);

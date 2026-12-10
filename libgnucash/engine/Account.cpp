@@ -2288,18 +2288,20 @@ xaccAccountRecomputeBalance (Account * acc)
             if (gnc_numeric_zero_p(balance))
                 continue;
             auto new_balance = gnc_numeric_add_fixed(balance, amt);
-            if (gnc_numeric_zero_p(new_balance))
-                continue;
-            auto ratio = gnc_numeric_div(new_balance, balance, GNC_DENOM_AUTO,
-                                         GNC_HOW_DENOM_REDUCE);
-            auto denom = xaccAccountGetCommoditySCU(acc);
-            for (auto psplit : priv->splits)
+            // A full cash-out has no split ratio with which to restate earlier trades.
+            if (!gnc_numeric_zero_p(new_balance))
             {
-                if (psplit == split)
-                    break;
-                xaccSplitSetAdjustedAmount(psplit,
-                                           gnc_numeric_mul(xaccSplitGetAdjustedAmount(psplit), ratio, denom,
-                                                   GNC_HOW_RND_ROUND_HALF_UP));
+                auto ratio = gnc_numeric_div(new_balance, balance, GNC_DENOM_AUTO,
+                                             GNC_HOW_DENOM_REDUCE);
+                auto denom = xaccAccountGetCommoditySCU(acc);
+                for (auto psplit : priv->splits)
+                {
+                    if (psplit == split)
+                        break;
+                    xaccSplitSetAdjustedAmount(psplit,
+                                               gnc_numeric_mul(xaccSplitGetAdjustedAmount(psplit), ratio, denom,
+                                                       GNC_HOW_RND_ROUND_HALF_UP));
+                }
             }
             balance = new_balance;
             has_stock_split = true;

@@ -70,175 +70,189 @@ struct CloseBookWindow
     gint component_manager_id;
 };
 
-struct CloseAccountsCB
+struct ClosingAccounts
 {
-    struct CloseBookWindow* cbw;
-    Account* base_acct;
-    GNCAccountType acct_type;
-    GHashTable* txns;
-    guint hash_size;
+    Account *equity;
+    GNCAccountType type;
+    time64 day_end;
+    GHashTable *groups;
 };
 
-struct CACBTransactionList
+struct ClosingSplit
 {
-    gnc_commodity* cmdty;
-    Transaction* txn;
+    Account *account;
+    gnc_numeric balance;
+};
+
+struct ClosingGroup
+{
+    GArray *splits;
     gnc_numeric total;
 };
 
-static struct CACBTransactionList*
-find_or_create_txn(struct CloseAccountsCB* cacb, gnc_commodity* cmdty)
+static void
+free_closing_group (gpointer data)
 {
-    struct CACBTransactionList* txn;
+    struct ClosingGroup *group = data;
+    g_array_unref (group->splits);
+    g_free (group);
+}
 
-    g_return_val_if_fail(cacb, NULL);
-    g_return_val_if_fail(cmdty, NULL);
+static void
+collect_closing_balance (Account *account, gpointer data)
+{
+    struct ClosingAccounts *closing = data;
+    if (xaccAccountGetType (account) != closing->type)
+        return;
 
-    txn = g_hash_table_lookup(cacb->txns, cmdty);
-    if (!txn)
+    struct ClosingSplit split = {account, xaccAccountGetBalanceAsOfDate (account, closing->day_end)};
+    if (gnc_numeric_zero_p (split.balance))
+        return;
+
+    gnc_commodity *currency = gnc_account_or_default_currency (account, NULL);
+    struct ClosingGroup *group = g_hash_table_lookup (closing->groups, currency);
+    if (!group)
     {
-        txn = g_new0(struct CACBTransactionList, 1);
-        txn->cmdty = cmdty;
-        txn->total = gnc_numeric_zero();
-        txn->txn = xaccMallocTransaction(cacb->cbw->book);
-        xaccTransBeginEdit(txn->txn);
-        xaccTransSetDateEnteredSecs(txn->txn, gnc_time (NULL));
-        xaccTransSetDatePostedSecsNormalized(txn->txn, cacb->cbw->close_date);
-
-        xaccTransSetDescription(txn->txn, cacb->cbw->desc);
-        xaccTransSetCurrency(txn->txn, cmdty);
-        xaccTransSetIsClosingTxn(txn->txn, TRUE);
-        g_hash_table_insert(cacb->txns, cmdty, txn);
+        group = g_new (struct ClosingGroup, 1);
+        group->splits = g_array_new (FALSE, FALSE, sizeof (struct ClosingSplit));
+        group->total = gnc_numeric_zero ();
+        g_hash_table_insert (closing->groups, currency, group);
     }
-
-    return txn;
+    g_array_append_val (group->splits, split);
+    group->total = gnc_numeric_add (group->total, split.balance,
+                                    gnc_commodity_get_fraction (currency), GNC_HOW_RND_NEVER);
 }
 
-/* Make sure that the account is of the correct type.
- * then make sure the account has a balance as of the closing date.
- * then get the account commodity and find the appropriate
- * balancing transaction for that commodity and add this balance
- * to it.
- */
-static void close_accounts_cb(Account *a, gpointer data)
+static Account *
+closing_destination (const struct ClosingAccounts *closing, gnc_commodity *currency)
 {
-    struct CloseAccountsCB* cacb = data;
-    struct CACBTransactionList* txn;
-    gnc_commodity* acct_commodity;
-    Split* split;
-    gnc_numeric bal;
+    if (g_hash_table_size (closing->groups) == 1 &&
+        gnc_commodity_equal (currency, xaccAccountGetCommodity (closing->equity)))
+        return closing->equity;
 
-    g_return_if_fail(a);
-    g_return_if_fail(cacb);
-    g_return_if_fail(cacb->cbw);
-    g_return_if_fail(cacb->txns);
-
-    if (cacb->acct_type != xaccAccountGetType(a))
-        return;
-
-    bal = xaccAccountGetBalanceAsOfDate(a, gnc_time64_get_day_end (cacb->cbw->close_date));
-    if (gnc_numeric_zero_p(bal))
-        return;
-
-    acct_commodity = gnc_account_or_default_currency(a, NULL);
-    g_assert(acct_commodity);
-
-    txn = find_or_create_txn(cacb, acct_commodity);
-    g_assert(txn);
-
-    split = xaccMallocSplit(cacb->cbw->book);
-    xaccSplitSetParent(split, txn->txn);
-    xaccAccountBeginEdit(a);
-    xaccAccountInsertSplit(a, split);
-    xaccSplitSetBaseValue(split, gnc_numeric_neg(bal), acct_commodity);
-    xaccAccountCommitEdit(a);
-    txn->total = gnc_numeric_add(txn->total, bal, GNC_DENOM_AUTO,
-                                 GNC_HOW_DENOM_FIXED | GNC_HOW_RND_NEVER);
-}
-
-
-static void finish_txn_cb(gnc_commodity* cmdty,
-                          struct CACBTransactionList* txn,
-                          struct CloseAccountsCB* cacb)
-{
-    Account* acc;
-    Split* split;
-
-    g_return_if_fail(cmdty);
-    g_return_if_fail(txn);
-    g_return_if_fail(cacb);
-    g_return_if_fail(cacb->hash_size);
-
-    /* If we only have one currency and the base account uses
-     * that currency, then we can use that account.  Otherwise,
-     * create a subaccount for each currency.
-     */
-    if (cacb->hash_size == 1 &&
-            gnc_commodity_equal(cmdty, xaccAccountGetCommodity(cacb->base_acct)))
-        acc = cacb->base_acct;
-    else
-    {
-        /* See if we already have an account by that name */
-        acc = gnc_account_lookup_by_name(cacb->base_acct,
-                                         gnc_commodity_get_mnemonic(cmdty));
-
-        /* If not, then create one */
-        if (!acc)
+    /* Only a direct child belongs to the selected closing account. */
+    GList *children = gnc_account_get_children (closing->equity);
+    Account *destination = NULL;
+    for (GList *node = children; node; node = node->next)
+        if (g_strcmp0 (xaccAccountGetName (node->data), gnc_commodity_get_mnemonic (currency)) == 0)
         {
-            acc = xaccMallocAccount(cacb->cbw->book);
-            xaccAccountBeginEdit(acc);
-            xaccAccountSetType(acc, ACCT_TYPE_EQUITY);
-            xaccAccountSetName(acc, gnc_commodity_get_mnemonic(cmdty));
-            xaccAccountSetDescription(acc, gnc_commodity_get_mnemonic(cmdty));
-            xaccAccountSetCommodity(acc, cmdty);
-            gnc_account_append_child(cacb->base_acct, acc);
-            xaccAccountCommitEdit(acc);
+            destination = node->data;
+            break;
+        }
+    g_list_free (children);
+    return destination;
+}
+
+static gboolean
+validate_closing (const struct ClosingAccounts *closing, GtkWindow *window)
+{
+    GHashTableIter iter;
+    gpointer key, value;
+    g_hash_table_iter_init (&iter, closing->groups);
+    while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+        gnc_commodity *currency = key;
+        struct ClosingGroup *group = value;
+        Account *acc = closing_destination (closing, currency);
+        if (acc && (xaccAccountGetType (acc) != ACCT_TYPE_EQUITY ||
+                    !gnc_commodity_equal (currency, xaccAccountGetCommodity (acc)) ||
+                    xaccAccountGetPlaceholder (acc)))
+        {
+            gnc_error_dialog (window, _("Select a posting equity account for %s. The destination for this currency is incompatible."),
+                              gnc_commodity_get_mnemonic (currency));
+            return FALSE;
+        }
+        int scu = acc ? xaccAccountGetCommoditySCU (acc) : gnc_commodity_get_fraction (currency);
+        if (gnc_numeric_check (gnc_numeric_convert (group->total, scu, GNC_HOW_RND_NEVER)))
+        {
+            gnc_error_dialog (window, _("The closing amounts cannot be posted exactly in %s. Check the currency and the smallest fraction of the accounts."),
+                              gnc_commodity_get_mnemonic (currency));
+            return FALSE;
         }
     }
-    /* Make sure the account exists and is of the correct commodity */
-    g_assert(acc);
-    g_assert(gnc_commodity_equal(cmdty, xaccAccountGetCommodity(acc)));
-
-    /* Create the split for the Equity account to balance out
-     * all the accounts of this.  Use the "total".
-     */
-    split = xaccMallocSplit(cacb->cbw->book);
-    xaccSplitSetParent(split, txn->txn);
-    xaccAccountBeginEdit(acc);
-    xaccAccountInsertSplit(acc, split);
-    xaccSplitSetBaseValue(split, txn->total, cmdty);
-    xaccAccountCommitEdit(acc);
-    xaccTransCommitEdit(txn->txn);
+    return TRUE;
 }
 
-static void close_accounts_of_type(struct CloseBookWindow* cbw,
-                                   Account* acct,
-                                   GNCAccountType acct_type)
+static void
+add_closing_split (Transaction *txn, Account *account, gnc_numeric amount)
 {
-    struct CloseAccountsCB cacb;
-    Account* root_acct;
+    Split *split = xaccMallocSplit (gnc_account_get_book (account));
+    xaccSplitSetParent (split, txn);
+    xaccAccountBeginEdit (account);
+    xaccAccountInsertSplit (account, split);
+    xaccSplitSetBaseValue (split, amount, xaccTransGetCurrency (txn));
+    xaccAccountCommitEdit (account);
+}
 
-    g_return_if_fail(cbw);
-    g_return_if_fail(acct);
+static void
+post_closing (struct CloseBookWindow *cbw, const struct ClosingAccounts *closing)
+{
+    GHashTableIter iter;
+    gpointer key, value;
+    g_hash_table_iter_init (&iter, closing->groups);
+    while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+        gnc_commodity *currency = key;
+        struct ClosingGroup *group = value;
+        Account *acc = closing_destination (closing, currency);
+        if (!acc)
+        {
+            const char *name = gnc_commodity_get_mnemonic (currency);
+            acc = xaccMallocAccount (cbw->book);
+            xaccAccountBeginEdit (acc);
+            xaccAccountSetType (acc, ACCT_TYPE_EQUITY);
+            xaccAccountSetName (acc, name);
+            xaccAccountSetDescription (acc, name);
+            xaccAccountSetCommodity (acc, currency);
+            gnc_account_append_child (closing->equity, acc);
+            xaccAccountCommitEdit (acc);
+        }
+        Transaction *txn = xaccMallocTransaction (cbw->book);
+        xaccTransBeginEdit (txn);
+        xaccTransSetDateEnteredSecs (txn, gnc_time (NULL));
+        xaccTransSetDatePostedSecsNormalized (txn, cbw->close_date);
+        xaccTransSetDescription (txn, cbw->desc);
+        xaccTransSetCurrency (txn, currency);
+        xaccTransSetIsClosingTxn (txn, TRUE);
+        for (guint i = 0; i < group->splits->len; i++)
+        {
+            struct ClosingSplit split = g_array_index (group->splits, struct ClosingSplit, i);
+            add_closing_split (txn, split.account, gnc_numeric_neg (split.balance));
+        }
+        add_closing_split (txn, acc, group->total);
+        xaccTransCommitEdit (txn);
+    }
+}
 
-    cacb.cbw = cbw;
-    cacb.base_acct = acct;
-    cacb.acct_type = acct_type;
-    cacb.txns = g_hash_table_new_full(g_direct_hash,
-                                      (GEqualFunc)gnc_commodity_equal,
-                                      NULL, g_free);
-
-    /* Iterate through all accounts and set up the balancing splits */
-    root_acct = gnc_book_get_root_account(cbw->book);
-    gnc_account_foreach_descendant(root_acct, close_accounts_cb, &cacb);
-
-    /* now iterate through the transactions and handle each currency */
-    cacb.hash_size = g_hash_table_size(cacb.txns);
-    if (cacb.hash_size)
-        g_hash_table_foreach(cacb.txns, (GHFunc)finish_txn_cb, &cacb);
-
-    /* Destroy the table, freeing the used memory */
-    g_hash_table_destroy(cacb.txns);
+static gboolean
+close_accounts (struct CloseBookWindow *cbw, Account *income, Account *expense)
+{
+    time64 end = gnc_time64_get_day_end (cbw->close_date);
+    struct ClosingAccounts plans[] = {{income, ACCT_TYPE_INCOME, end, NULL},
+                                      {expense, ACCT_TYPE_EXPENSE, end, NULL}};
+    gboolean valid = TRUE;
+    for (guint i = 0; i < G_N_ELEMENTS (plans); i++)
+    {
+        plans[i].groups = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, free_closing_group);
+        gnc_account_foreach_descendant (gnc_book_get_root_account (cbw->book),
+                                        collect_closing_balance, &plans[i]);
+        if (!validate_closing (&plans[i], GTK_WINDOW (cbw->dialog)))
+        {
+            valid = FALSE;
+            break;
+        }
+    }
+    if (valid)
+    {
+        gnc_suspend_gui_refresh ();
+        for (guint i = 0; i < G_N_ELEMENTS (plans); i++)
+            post_closing (cbw, &plans[i]);
+        gnc_resume_gui_refresh ();
+    }
+    for (guint i = 0; i < G_N_ELEMENTS (plans); i++)
+        if (plans[i].groups)
+            g_hash_table_unref (plans[i].groups);
+    return valid;
 }
 
 static void close_handler(gpointer data)
@@ -302,10 +316,8 @@ gnc_book_close_response_cb(GtkDialog *dialog, gint response, GtkDialog *unused)
             break;
         }
 
-        gnc_suspend_gui_refresh();
-        close_accounts_of_type(cbw, income_acct, ACCT_TYPE_INCOME);
-        close_accounts_of_type(cbw, expense_acct, ACCT_TYPE_EXPENSE);
-        gnc_resume_gui_refresh();
+        if (!close_accounts (cbw, income_acct, expense_acct))
+            break;
 
         /* FALL THROUGH */
     default:
