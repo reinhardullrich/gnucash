@@ -394,7 +394,7 @@ by preventing negative stock balances.<br/>")
                  (price (price-fn commodity currency to-date))
                  ;; the value of the commodity, expressed in terms of
                  ;; the report's currency.
-                 (value (gnc:make-gnc-monetary currency (gnc-numeric-zero)))  ;; Set later
+                 (value #f)  ;; Set after looking up the price.
                  (currency-frac (gnc-commodity-get-fraction currency))
 
                  (pricing-txn #f)
@@ -409,7 +409,7 @@ by preventing negative stock balances.<br/>")
                  )
 
             (define (my-exchange-fn fromunits tocurrency)
-              (if (and (gnc-commodity-equiv currency tocurrency)
+              (if (and price (gnc-commodity-equiv currency tocurrency)
                        (gnc-commodity-equiv (gnc:gnc-monetary-commodity fromunits) commodity))
                     ;; Have a price for this commodity, but not necessarily in the report's
                     ;; currency.  Get the value in the commodity's currency and convert it to
@@ -443,7 +443,7 @@ by preventing negative stock balances.<br/>")
                                             (gnc-price-get-currency price)
                                             100/1)
                                           currency))))
-                (set! price #f))
+                (begin (gnc-price-unref price) (set! price #f)))
 
             ;; If we are told to use a pricing transaction, or if we don't have a price
             ;; from the price DB, find a good transaction to use.
@@ -479,21 +479,10 @@ by preventing negative stock balances.<br/>")
                               (set! split-list (cdr split-list)))
                             ))))
 
-            ;; If we still don't have a price, use a price of 1 and complain later
-            (if (not price)
-              (begin
-                (set! price (gnc:make-gnc-monetary currency 1/1))
-                ;; If use-txn is set, but pricing-txn isn't set, it's a bogus price
-                (set! use-txn #t)
-                (set! pricing-txn #f)
-              )
-            )
-
-            ;; Now that we have a pricing transaction if needed, set the value of the asset
-            (set! value (my-exchange-fn (gnc:make-gnc-monetary commodity units) currency))
-            (gnc:debug "Value " (gnc:monetary->string value)
-                       " from " (gnc:monetary->string
-                                 (gnc:make-gnc-monetary commodity units)))
+            ;; A zero position has zero market value even without a quote.
+            (set! value (cond (price (my-exchange-fn (gnc:make-gnc-monetary commodity units) currency))
+                              ((zero? units) (gnc:make-gnc-monetary currency 0))
+                              (else #f)))
 
             (for-each
              ;; we're looking at each split we find in the account. these splits
@@ -856,34 +845,31 @@ by preventing negative stock balances.<br/>")
                   (income (gnc:sum-collector-commodity dividendcoll currency my-exchange-fn))
                   ;; just so you know, gain == realized gain, ugain == un-realized gain, bothgain, well..
                   (gain (gnc:sum-collector-commodity gaincoll currency my-exchange-fn))
-                  (ugain (gnc:make-gnc-monetary currency
-                                                (gnc-numeric-sub (gnc:gnc-monetary-amount (my-exchange-fn value currency))
-                                                                 (sum-basis basis-list (gnc-commodity-get-fraction currency))
-                                                                 currency-frac GNC-RND-ROUND)))
-                  (bothgain (gnc:make-gnc-monetary currency  (gnc-numeric-add (gnc:gnc-monetary-amount gain)
-                                                                              (gnc:gnc-monetary-amount ugain)
-                                                                              currency-frac GNC-RND-ROUND)))
-                  (totalreturn (gnc:make-gnc-monetary currency (gnc-numeric-add (gnc:gnc-monetary-amount bothgain)
-                                                                                    (gnc:gnc-monetary-amount income)
-                                                                                currency-frac GNC-RND-ROUND)))
-
+                  (ugain (and value (gnc:make-gnc-monetary
+                                     currency (gnc-numeric-sub (gnc:gnc-monetary-amount value)
+                                                               (sum-basis basis-list currency-frac)
+                                                               currency-frac GNC-RND-ROUND))))
+                  (bothgain (and ugain (gnc:make-gnc-monetary
+                                        currency (gnc-numeric-add (gnc:gnc-monetary-amount gain)
+                                                                  (gnc:gnc-monetary-amount ugain)
+                                                                  currency-frac GNC-RND-ROUND))))
+                  (totalreturn (and bothgain (gnc:make-gnc-monetary
+                                              currency (gnc-numeric-add (gnc:gnc-monetary-amount bothgain)
+                                                                        (gnc:gnc-monetary-amount income)
+                                                                        currency-frac GNC-RND-ROUND))))
                   (activecols (list (gnc:html-account-anchor current)))
                   )
 
-              ;; If we're using the txn, warn the user
-              (if use-txn
-                  (if pricing-txn
-                      (set! warn-price-dirty #t)
-                      (set! warn-no-price #t)
-                  ))
+              (when use-txn (set! warn-price-dirty #t))
+              (unless value (set! warn-no-price #t))
 
-              (total-value 'add (gnc:gnc-monetary-commodity value) (gnc:gnc-monetary-amount value))
+              (when value (total-value 'add currency (gnc:gnc-monetary-amount value)))
               (total-moneyin 'merge moneyincoll #f)
               (total-moneyout 'merge moneyoutcoll #f)
               (total-brokerage 'merge brokeragecoll #f)
               (total-income 'merge dividendcoll #f)
               (total-gain 'merge gaincoll #f)
-              (total-ugain 'add (gnc:gnc-monetary-commodity ugain) (gnc:gnc-monetary-amount ugain))
+              (when ugain (total-ugain 'add currency (gnc:gnc-monetary-amount ugain)))
               (total-basis 'add currency (sum-basis basis-list currency-frac))
 
               ;; build a list for the row  based on user selections
@@ -893,47 +879,36 @@ by preventing negative stock balances.<br/>")
                 "number-cell" (xaccPrintAmount units share-print-info)))))
               (if show-price (append! activecols (list (gnc:make-html-table-header-cell/markup
                 "number-cell"
-                (if use-txn
-                    (if pricing-txn
-                        (gnc:html-transaction-anchor pricing-txn price)
-                        price)
-                    (gnc:html-price-anchor
-                     price (gnc:default-price-renderer
-                            (gnc-price-get-currency price)
-                            (gnc-price-get-value price))))))))
-              (append! activecols (list (if use-txn (if pricing-txn "*" "**") " ")
+                (cond (use-txn (gnc:html-transaction-anchor pricing-txn price))
+                      (price (gnc:html-price-anchor
+                              price (gnc:default-price-renderer
+                                     (gnc-price-get-currency price) (gnc-price-get-value price))))
+                      (else ""))))))
+              (append! activecols (list (cond (use-txn "*") ((not value) "**") (else " "))
                                         (gnc:make-html-table-header-cell/markup
                                          "number-cell" (gnc:make-gnc-monetary currency (sum-basis basis-list
                                                                  currency-frac)))
-                                        (gnc:make-html-table-header-cell/markup "number-cell" value)
+                                        (gnc:make-html-table-header-cell/markup "number-cell" (or value ""))
                                         (gnc:make-html-table-header-cell/markup "number-cell" moneyin)
                                         (gnc:make-html-table-header-cell/markup "number-cell" moneyout)
                                         (gnc:make-html-table-header-cell/markup "number-cell" gain)
-                                        (gnc:make-html-table-header-cell/markup "number-cell" ugain)
-                                        (gnc:make-html-table-header-cell/markup "number-cell" bothgain)
+                                        (gnc:make-html-table-header-cell/markup "number-cell" (or ugain ""))
+                                        (gnc:make-html-table-header-cell/markup "number-cell" (or bothgain ""))
                                         (gnc:make-html-table-header-cell/markup "number-cell"
-                                            (let* ((moneyinvalue (gnc-numeric-to-double
-                                                                  (gnc:gnc-monetary-amount moneyin)))
-                                                   (bothgainvalue (gnc-numeric-to-double
-                                                                   (gnc:gnc-monetary-amount bothgain)))
-                                             )
-                                              (if (= 0.0 moneyinvalue)
-                                                  ""
-                                                  (format #f "~,2f%" (* 100 (/ bothgainvalue moneyinvalue)))))
+                                            (if (or (not bothgain) (zero? (gnc:gnc-monetary-amount moneyin)))
+                                                ""
+                                                (format #f "~,2f%" (* 100 (/ (gnc:gnc-monetary-amount bothgain)
+                                                                              (gnc:gnc-monetary-amount moneyin)))))
                                         )
                                         (gnc:make-html-table-header-cell/markup "number-cell" income)))
               (if (not (eq? handle-brokerage-fees 'ignore-brokerage))
                   (append! activecols (list (gnc:make-html-table-header-cell/markup "number-cell" brokerage))))
-              (append! activecols (list (gnc:make-html-table-header-cell/markup "number-cell" totalreturn)
+              (append! activecols (list (gnc:make-html-table-header-cell/markup "number-cell" (or totalreturn ""))
                                         (gnc:make-html-table-header-cell/markup "number-cell"
-                                            (let* ((moneyinvalue (gnc-numeric-to-double
-                                                                  (gnc:gnc-monetary-amount moneyin)))
-                                                   (totalreturnvalue (gnc-numeric-to-double
-                                                                      (gnc:gnc-monetary-amount totalreturn)))
-                                             )
-                                              (if (= 0.0 moneyinvalue)
-                                                  ""
-                                                  (format #f "~,2f%" (* 100 (/ totalreturnvalue moneyinvalue))))))
+                                            (if (or (not totalreturn) (zero? (gnc:gnc-monetary-amount moneyin)))
+                                                ""
+                                                (format #f "~,2f%" (* 100 (/ (gnc:gnc-monetary-amount totalreturn)
+                                                                              (gnc:gnc-monetary-amount moneyin))))))
                                          )
                         )
 
@@ -1149,10 +1124,8 @@ by preventing negative stock balances.<br/>")
                                    ))
 
 
-              (gnc:html-table-append-row/markup!
-               table
-               "grand-total"
-               totalscols))
+              (unless warn-no-price
+                (gnc:html-table-append-row/markup! table "grand-total" totalscols)))
             (lambda (k reason)
               (gnc:html-document-add-object!
                document (format #f OVERFLOW-ERROR reason))))
@@ -1167,7 +1140,7 @@ by preventing negative stock balances.<br/>")
           (if warn-no-price
               (gnc:html-document-append-objects! document
                                                  (list (gnc:make-html-text (if warn-price-dirty (gnc:html-markup-br) ""))
-                                                       (gnc:make-html-text (G_ "** this commodity has no price and a price of 1 has been used.")))))
+                                                       (gnc:make-html-text (G_ "** No usable price is available for this holding. Its value, unrealized gain, return and portfolio totals cannot be calculated.")))))
 )
 
                                         ;if no accounts selected.

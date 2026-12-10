@@ -1003,32 +1003,33 @@
        ((include-in-gain) (list 0 0 102 147 45 0 5))
        (else (list 0 0 100 150 50 0 5)))))
 
-  ;; a stock with no price anywhere
-  (scenario
-   "no price at all"
-   (lambda (env a)
-     (post env a 1 1 2000 '(("XYZ" 0 10))))
-   #f "10.00"
-   (lambda _ (list 0 10 0 0 0 0 0)))
-
-  (test-group-with-cleanup "no-price-footnote"
-    (call-with-values (lambda () (make-accounts '("XYZ")))
+  (test-group-with-cleanup "holding without a usable price"
+    (call-with-values (lambda () (make-accounts '("ACME" "XYZ")))
       (lambda (env a)
         (post env a 1 1 2000 '(("XYZ" 0 10)))
+        (post env a 1 1 2000 '(("ACME" 100 5) ("Bank" -100 -100)))
         (test-combos
-         "advanced: no price footnote x price source x prefer"
+         "priced and unpriced holdings x price source x prefer"
          (cartesian advanced-sources booleans)
          (match-lambda
            ((source prefer)
-            (let ((sxml (render-sxml
-                         advanced-uuid
-                         `(("General" "Price Source" ,source)
-                           ("General" "Set preference for price list data" ,prefer)))))
-              (or (mismatch 'marker "**" (sixth (car (data-rows sxml))))
+            (let* ((sxml (render-sxml
+                          advanced-uuid
+                          `(("General" "Price Source" ,source)
+                            ("General" "Set preference for price list data" ,prefer))))
+                   (unknown (row-for sxml "XYZ"))
+                   (known (row-for sxml "ACME")))
+              (or (mismatch 'shares "10.00" (fourth unknown))
+                  (mismatch 'price "" (fifth unknown))
+                  (mismatch 'marker "**" (sixth unknown))
+                  (mismatch 'value "" (list-ref unknown 7))
+                  (mismatch 'unpriced-gains '("" "" "") (take (drop unknown 11) 3))
+                  (mismatch 'unpriced-return '("" "") (take-right unknown 2))
+                  (mismatch 'priced-value "$100.00" (list-ref known 7))
+                  (mismatch 'total #f (find (lambda (row) (equal? (car row) "Total"))
+                                            (table-rows sxml)))
                   (mismatch 'footnote #t
-                            (and (string-contains (page-text sxml)
-                                                  "a price of 1 has been used")
-                                 #t)))))))))
+                            (and (string-contains (page-text sxml) "No usable price") #t)))))))))
     (teardown))
 
   ;; selling short then buying back to exactly zero divides by zero
