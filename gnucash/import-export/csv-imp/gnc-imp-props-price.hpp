@@ -99,13 +99,14 @@ public:
     gnc_commodity* get_to_currency () { if (m_to_currency) return *m_to_currency; else return nullptr; }
     void set_to_currency (gnc_commodity* curr) { if (curr) m_to_currency = curr; else m_to_currency.reset(); }
 
-    std::string errors();
+    std::string errors(gnc_commodity* default_currency = nullptr);
 
 private:
     int m_date_format;
     int m_currency_format;
     std::optional<GncDate> m_date;
     std::optional<GncNumeric> m_amount;
+    std::string m_amount_text;
     std::optional<gnc_commodity*> m_from_commodity;
     std::optional<std::string> m_from_namespace;
     std::optional<std::string> m_from_symbol;

@@ -391,8 +391,8 @@ void GncPriceImport::tokenize (bool guessColTypes)
         return;
 
     uint32_t max_cols = 0;
-    m_tokenizer->tokenize();
     m_parsed_lines.clear();
+    m_tokenizer->tokenize();
     for (auto tokenized_line : m_tokenizer->get_tokens())
     {
         auto length = tokenized_line.size();
@@ -523,6 +523,9 @@ std::string GncPriceImport::verify ()
     }
 
     verify_column_selections (error_msg);
+
+    for (auto& line : m_parsed_lines)
+        std::get<PL_ERROR>(line) = std::get<PL_PREPRICE>(line)->errors(m_settings.m_to_currency);
 
     update_skipped_lines (std::nullopt, std::nullopt, std::nullopt, std::nullopt);
 

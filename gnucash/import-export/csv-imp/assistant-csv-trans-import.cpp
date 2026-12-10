@@ -2206,8 +2206,9 @@ CsvImpTransAssist::assist_match_page_prepare ()
 
 //A tramsaction with no splits is invalid and will crash later.
             if (xaccTransGetSplit(draft_trans->trans, 0))
-                gnc_gen_trans_list_add_trans_with_split_data (gnc_csv_importer_gui, std::move (draft_trans->trans),
-                                                              &lsplit);
+                gnc_gen_trans_list_add_trans_with_status (gnc_csv_importer_gui, draft_trans->trans, &lsplit,
+                    draft_trans->void_reason ? draft_trans->void_reason->c_str() : nullptr,
+                    draft_trans->has_reconcile_state);
             else
                 xaccTransDestroy(draft_trans->trans);
             draft_trans->trans = nullptr;

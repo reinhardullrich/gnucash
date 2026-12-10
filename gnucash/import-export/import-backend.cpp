@@ -108,6 +108,8 @@ struct _transactioninfo
     gnc_numeric lsplit_price;
     char *lsplit_action;
     char *lsplit_memo;
+    char *void_reason;
+    gboolean has_reconcile_state;
     char lsplit_rec_state;
     time64 lsplit_rec_date;
 
@@ -313,6 +315,16 @@ gnc_import_TransInfo_set_last_split_info (GNCImportTransInfo *info,
 }
 
 void
+gnc_import_TransInfo_set_source_status (GNCImportTransInfo *info, const char *void_reason,
+                                        gboolean has_reconcile_state)
+{
+    g_return_if_fail (info);
+    g_free (info->void_reason);
+    info->void_reason = g_strdup (void_reason);
+    info->has_reconcile_state = has_reconcile_state;
+}
+
+void
 gnc_import_TransInfo_set_append_text (GNCImportTransInfo *info,
                                       gboolean append_text)
 {
@@ -351,6 +363,7 @@ void gnc_import_TransInfo_delete (GNCImportTransInfo *info)
         g_list_free_full (info->match_tokens, g_free);
         g_free(info->lsplit_action);
         g_free(info->lsplit_memo);
+        g_free(info->void_reason);
 
         g_free(info);
     }
@@ -552,6 +565,10 @@ void split_find_match (GNCImportTransInfo * trans_info,
                        gint date_not_threshold,
                        double fuzzy_amount_difference)
 {
+    // A voided entry must never update or clear a posted transaction.
+    if (trans_info->void_reason)
+        return;
+
     gint prob = 0;
 
     auto new_trans = gnc_import_TransInfo_get_trans (trans_info);
@@ -890,10 +907,18 @@ gnc_import_process_trans_item (Account *base_acc,
             }
         }
 
-        xaccSplitSetReconcile(gnc_import_TransInfo_get_fsplit (trans_info), CREC);
-        /*Set reconcile date to today*/
-        xaccSplitSetDateReconciledSecs(gnc_import_TransInfo_get_fsplit (trans_info),
-                                       gnc_time (nullptr));
+        if (trans_info->void_reason)
+        {
+            xaccTransVoid (trans_info->trans, trans_info->void_reason);
+            xaccTransCommitEdit (trans_info->trans);
+            return true;
+        }
+
+        if (!trans_info->has_reconcile_state)
+        {
+            xaccSplitSetReconcile(trans_info->first_split, CREC);
+            xaccSplitSetDateReconciledSecs(trans_info->first_split, gnc_time(nullptr));
+        }
         /* Done editing. */
         xaccTransCommitEdit(trans_info->trans);
         xaccTransRecordPrice(trans_info->trans, PRICE_SOURCE_SPLIT_IMPORT);

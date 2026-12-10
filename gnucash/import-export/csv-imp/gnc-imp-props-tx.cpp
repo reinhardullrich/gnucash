@@ -224,8 +224,8 @@ static char parse_reconciled (const std::string& reconcile)
         return YREC;
     else if (g_strcmp0 (reconcile.c_str(), gnc_get_reconcile_str(FREC)) == 0) // Frozen
         return FREC;
-    else if (g_strcmp0 (reconcile.c_str(), gnc_get_reconcile_str(VREC)) == 0) // Voided will be handled at the transaction level
-        return NREC;                                                          // so return not reconciled here
+    else if (g_strcmp0 (reconcile.c_str(), gnc_get_reconcile_str(VREC)) == 0)
+        return VREC;
     else
         throw std::invalid_argument (_("Value can't be parsed into a valid reconcile state."));
 }
@@ -352,44 +352,19 @@ void GncPreTrans::reset (GncTransPropType prop_type)
         m_errors.erase(prop_type);
 }
 
-StrVec GncPreTrans::verify_essentials (void)
-{
-    auto errors = StrVec();
-
-    if (!m_date)
-        errors.emplace_back(_("No valid date."));
-
-    if (!m_desc)
-        errors.emplace_back(_("No valid description."));
-
-    return errors;
-}
-
 std::shared_ptr<DraftTransaction> GncPreTrans::create_trans (QofBook* book, gnc_commodity* currency)
 {
     if (created)
         return nullptr;
 
-    /* Gently refuse to create the transaction if the basics are not set correctly
-     * This should have been tested before calling this function though!
-     */
-    auto check = verify_essentials();
-    if (!check.empty())
-    {
-        auto err_msg = std::string("Not creating transaction because essentials not set properly:");
-        auto add_bullet_item = [](std::string& a, std::string& b)->std::string { return std::move(a) + "\n• " + b; };
-        err_msg = std::accumulate (check.begin(), check.end(), std::move (err_msg), add_bullet_item);
-        PWARN ("%s", err_msg.c_str());
-        return nullptr;
-    }
+    auto invalid = errors();
+    if (!invalid.empty())
+        throw std::invalid_argument(invalid.begin()->second);
 
     auto trans = xaccMallocTransaction (book);
     xaccTransBeginEdit (trans);
 
-    if (gnc_commodity_is_currency(m_currency))
-        xaccTransSetCurrency (trans, m_currency);
-    else
-        xaccTransSetCurrency (trans, currency);
+    xaccTransSetCurrency (trans, currency);
     xaccTransSetDatePostedSecsNormalized (trans,
                         static_cast<time64>(GncDateTime(*m_date, DayPart::neutral)));
 
@@ -423,7 +398,12 @@ bool GncPreTrans::is_part_of (std::shared_ptr<GncPreTrans> parent)
 
 ErrMap GncPreTrans::errors ()
 {
-    return m_errors;
+    auto errors = m_errors;
+    if (!m_date)
+        errors.emplace(GncTransPropType::DATE, _("No valid date."));
+    if (!m_desc)
+        errors.emplace(GncTransPropType::DESCRIPTION, _("No valid description."));
+    return errors;
 }
 
 void GncPreTrans::reset_cross_split_counters()
@@ -432,6 +412,16 @@ void GncPreTrans::reset_cross_split_counters()
     m_acct_commodities.clear();
 }
 
+
+gnc_commodity* GncPreTrans::currency_for(Account* account) const
+{
+    if (gnc_commodity_is_currency(m_currency))
+        return m_currency;
+    if (!account)
+        return nullptr;
+    auto commodity = xaccAccountGetCommodity(account);
+    return gnc_commodity_is_currency(commodity) ? commodity : gnc_account_get_currency_or_parent(account);
+}
 
 bool GncPreTrans::is_multi_currency()
 {
@@ -474,6 +464,13 @@ void GncPreSplit::set (GncTransPropType prop_type, const std::string& value)
     {
         // Drop any existing error for the prop_type we're about to set
         m_errors.erase(prop_type);
+
+        if (is_multi_col_prop(prop_type))
+        {
+            numeric_property(prop_type).reset();
+            add(prop_type, value);
+            return;
+        }
 
         Account *acct = nullptr;
         switch (prop_type)
@@ -525,42 +522,13 @@ void GncPreSplit::set (GncTransPropType prop_type, const std::string& value)
                     m_tmemo = value;
                 break;
 
-            case GncTransPropType::AMOUNT:
-                m_amount.reset();
-                m_amount = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                break;
-
-            case GncTransPropType::AMOUNT_NEG:
-                m_amount_neg.reset();
-                m_amount_neg = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                break;
-
-            case GncTransPropType::VALUE:
-                m_value.reset();
-                m_value = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                break;
-
-            case GncTransPropType::VALUE_NEG:
-                m_value_neg.reset();
-                m_value_neg = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                break;
-
-            case GncTransPropType::TAMOUNT:
-                m_tamount.reset();
-                m_tamount = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                break;
-
-            case GncTransPropType::TAMOUNT_NEG:
-                m_tamount_neg.reset();
-                m_tamount_neg = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                break;
-
             case GncTransPropType::PRICE:
                 /* Note while a price is not stricly a currency, it will likely use
                  * the same decimal point as currencies in the csv file, so parse
                  * using the same parser */
                 m_price.reset();
-                m_price = parse_monetary (value, m_currency_format); // Will throw if parsing fails
+                if (!value.empty())
+                    m_price = parse_monetary (value, m_currency_format); // Will throw if parsing fails
                 break;
 
             case GncTransPropType::REC_STATE:
@@ -614,6 +582,20 @@ void GncPreSplit::reset (GncTransPropType prop_type)
         m_errors.erase(prop_type);
 }
 
+std::optional<GncNumeric>& GncPreSplit::numeric_property(GncTransPropType type)
+{
+    switch (type)
+    {
+        case GncTransPropType::AMOUNT: return m_amount;
+        case GncTransPropType::AMOUNT_NEG: return m_amount_neg;
+        case GncTransPropType::VALUE: return m_value;
+        case GncTransPropType::VALUE_NEG: return m_value_neg;
+        case GncTransPropType::TAMOUNT: return m_tamount;
+        case GncTransPropType::TAMOUNT_NEG: return m_tamount_neg;
+        default: throw std::invalid_argument("Not an additive numeric column");
+    }
+}
+
 void GncPreSplit::add (GncTransPropType prop_type, const std::string& value)
 {
     try
@@ -622,55 +604,11 @@ void GncPreSplit::add (GncTransPropType prop_type, const std::string& value)
         if (m_errors.find(prop_type) != m_errors.cend())
             return;
 
-        auto num_val = GncNumeric();
-        switch (prop_type)
+        if (!value.empty())
         {
-            case GncTransPropType::AMOUNT:
-                num_val = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                if (m_amount)
-                    num_val += *m_amount;
-                m_amount = num_val;
-                break;
-
-            case GncTransPropType::AMOUNT_NEG:
-                num_val = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                if (m_amount_neg)
-                    num_val += *m_amount_neg;
-                m_amount_neg = num_val;
-                break;
-
-            case GncTransPropType::VALUE:
-                num_val = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                if (m_value)
-                    num_val += *m_value;
-            m_value = num_val;
-            break;
-
-            case GncTransPropType::VALUE_NEG:
-                num_val = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                if (m_value_neg)
-                    num_val += *m_value_neg;
-            m_value_neg = num_val;
-            break;
-
-            case GncTransPropType::TAMOUNT:
-                num_val = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                if (m_tamount)
-                    num_val += *m_tamount;
-                m_tamount = num_val;
-                break;
-
-            case GncTransPropType::TAMOUNT_NEG:
-                num_val = parse_monetary (value, m_currency_format); // Will throw if parsing fails
-                if (m_tamount_neg)
-                    num_val += *m_tamount_neg;
-                m_tamount_neg = num_val;
-                break;
-
-            default:
-                /* Issue a warning for all other prop_types. */
-                PWARN ("%d can't be used to add values in a split", static_cast<int>(prop_type));
-                break;
+            auto& property = numeric_property(prop_type);
+            auto amount = parse_monetary(value, m_currency_format);
+            property = property ? *property + amount : amount;
         }
     }
     catch (const std::exception& e)
@@ -746,9 +684,9 @@ static void trans_add_split (Transaction* trans, Account* account,
     if (action)
         xaccSplitSetAction (split, action->c_str());
 
-    if (rec_state && *rec_state != 'n')
+    if (rec_state && *rec_state != NREC && *rec_state != VREC)
         xaccSplitSetReconcile (split, *rec_state);
-    if (rec_state && *rec_state == YREC && rec_date)
+    if (rec_state && *rec_state != NREC && *rec_state != VREC && rec_date)
         xaccSplitSetDateReconciledSecs (split,
                 static_cast<time64>(GncDateTime(*rec_date, DayPart::neutral)));
 
@@ -759,18 +697,14 @@ void GncPreSplit::create_split (std::shared_ptr<DraftTransaction> draft_trans)
     if (created)
         return;
 
-    /* Gently refuse to create the split if the basics are not set correctly
-     * This should have been tested before calling this function though!
-     */
-    auto check = verify_essentials();
-    if (!check.empty())
-    {
-        auto err_msg = std::string("Not creating split because essentials not set properly:");
-        auto add_bullet_item = [](std::string& a, std::string& b)->std::string { return std::move(a) + "\n• " + b; };
-        err_msg = std::accumulate (check.begin(), check.end(), std::move (err_msg), add_bullet_item);
-        PWARN ("%s", err_msg.c_str());
-        return;
-    }
+    auto invalid = verify_essentials();
+    if (!invalid.empty())
+        throw std::invalid_argument(invalid.front());
+
+    if (!xaccTransGetSplit(draft_trans->trans, 0))
+        draft_trans->has_reconcile_state = m_rec_state.has_value();
+    if (!draft_trans->void_reason && (m_rec_state == VREC || m_trec_state == VREC))
+        draft_trans->void_reason = "";
 
     auto splits_created = 0;
     Account *account = nullptr;
@@ -909,6 +843,93 @@ void GncPreSplit::create_split (std::shared_ptr<DraftTransaction> draft_trans)
     }
 
     created = true;
+}
+
+bool csv_currency_symbol_matches(const std::string& field, const gnc_commodity* commodity)
+{
+    for (auto p = field.c_str(); *p; p = g_utf8_next_char(p))
+    {
+        if (g_unichar_type(g_utf8_get_char(p)) != G_UNICODE_CURRENCY_SYMBOL)
+            continue;
+        const std::string symbol(p, g_utf8_next_char(p) - p);
+        if (!commodity)
+            return false;
+        auto standard = gnc_commodity_get_default_symbol(commodity);
+        auto display = gnc_commodity_get_nice_symbol(commodity);
+        if ((!standard || symbol != standard) && (!display || symbol != display))
+            return false;
+    }
+    return true;
+}
+
+void GncPreSplit::validate_amounts(ErrMap& errors, const StrVec& fields,
+                                  const std::vector<GncTransPropType>& types,
+                                  gnc_commodity* currency)
+{
+    using T = GncTransPropType;
+    if (!m_amount && !m_amount_neg)
+        errors.emplace(T::AMOUNT, _("A split needs an amount or a negated amount."));
+
+    for (size_t i = 0; i < fields.size(); ++i)
+    {
+        auto type = types[i];
+        if ((!is_multi_col_prop(type) && type != T::PRICE) || fields[i].empty())
+            continue;
+        auto commodity = currency;
+        if (type == T::AMOUNT || type == T::AMOUNT_NEG)
+            commodity = m_account ? xaccAccountGetCommodity(*m_account) : nullptr;
+        else if (type == T::TAMOUNT || type == T::TAMOUNT_NEG)
+            commodity = m_taccount ? xaccAccountGetCommodity(*m_taccount) : nullptr;
+
+        if (!csv_currency_symbol_matches(fields[i], commodity))
+        {
+            if (commodity)
+                errors.emplace(type, _("Currency symbol does not match the selected commodity."));
+            else
+                errors.emplace(type == T::TAMOUNT || type == T::TAMOUNT_NEG ? T::TACCOUNT : T::ACCOUNT,
+                               _("Select an account to verify the currency symbol."));
+        }
+    }
+
+    auto check_precision = [&](T type, const std::optional<GncNumeric>& positive,
+                               const std::optional<GncNumeric>& negative, int denominator)
+    {
+        if (denominator <= 0 || (!positive && !negative))
+            return;
+        auto net = gnc_numeric_sub(positive.value_or(GncNumeric{}), negative.value_or(GncNumeric{}),
+                                   denominator, GNC_HOW_RND_NEVER);
+        if (gnc_numeric_check(net))
+            errors.emplace(type, _("The amount cannot be stored exactly at the selected precision."));
+    };
+    if (m_account)
+        check_precision(T::AMOUNT, m_amount, m_amount_neg, xaccAccountGetCommoditySCU(*m_account));
+    if (m_taccount)
+        check_precision(T::TAMOUNT, m_tamount, m_tamount_neg, xaccAccountGetCommoditySCU(*m_taccount));
+    if (currency)
+    {
+        if (m_taccount && gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_taccount)) &&
+            (m_tamount || m_tamount_neg))
+        {
+            const bool explicit_value = m_value || m_value_neg;
+            if (explicit_value || (m_account && gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_account))))
+            {
+                auto net = [](const auto& pos, const auto& neg) {
+                    return gnc_numeric_sub(pos.value_or(GncNumeric{}), neg.value_or(GncNumeric{}),
+                                           GNC_DENOM_AUTO, GNC_HOW_DENOM_REDUCE | GNC_HOW_RND_NEVER);
+                };
+                auto value = explicit_value ? net(m_value, m_value_neg) : net(m_amount, m_amount_neg);
+                auto transfer = net(m_tamount, m_tamount_neg);
+                if (!gnc_numeric_equal(transfer, gnc_numeric_neg(value)))
+                    errors.emplace(T::TAMOUNT, _("The transfer amount does not balance the transaction value."));
+            }
+        }
+        auto fraction = gnc_commodity_get_fraction(currency);
+        if (!m_value && !m_value_neg && m_account &&
+            gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_account)))
+            check_precision(T::AMOUNT, m_amount, m_amount_neg, fraction);
+        else
+            check_precision(T::VALUE, m_value, m_value_neg, fraction);
+    }
 }
 
 ErrMap GncPreSplit::errors (void)

@@ -181,6 +181,11 @@ void gnc_gen_trans_list_add_trans_with_split_data (GNCImportMainMatcher *gui,
                                                    GNCImportLastSplitInfo *lsplit);
 
 
+/** As above, with optional void and reconciliation status from the source record. */
+void gnc_gen_trans_list_add_trans_with_status (GNCImportMainMatcher *gui, Transaction *trans,
+                                               GNCImportLastSplitInfo *lsplit, const char *void_reason,
+                                               gboolean has_reconcile_state);
+
 /** Add a newly imported Transaction to the Transaction Importer and provide an
  * external reference id for it.
  * The Importer takes over ownership of the passed transaction.

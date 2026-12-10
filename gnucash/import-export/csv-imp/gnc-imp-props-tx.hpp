@@ -118,6 +118,7 @@ GncTransPropType sanitize_trans_prop (GncTransPropType prop, bool multi_split);
 
 
 gnc_commodity* parse_commodity (const std::string& comm_str);
+bool csv_currency_symbol_matches(const std::string& field, const gnc_commodity* commodity);
 GncNumeric parse_monetary (const std::string &str, int currency_format);
 
 
@@ -149,6 +150,7 @@ struct DraftTransaction
     std::optional<GncDate> m_trec_date;
 
     std::optional<std::string> void_reason;
+    bool has_reconcile_state = false;
 };
 
 class GncPreTrans
@@ -161,7 +163,6 @@ public:
     void set_date_format (int date_format) { m_date_format = date_format ;}
     void set_multi_split (bool multi_split) { m_multi_split = multi_split ;}
     void reset (GncTransPropType prop_type);
-    StrVec verify_essentials (void);
     std::shared_ptr<DraftTransaction> create_trans (QofBook* book, gnc_commodity* currency);
 
     /** Check whether the harvested transaction properties for this instance
@@ -187,6 +188,7 @@ public:
      * will evaluate possible multi-line errors and set the proper error
      * message(s) for them. */
     bool is_multi_currency();
+    gnc_commodity* currency_for(Account* account) const;
 
 
 private:
@@ -231,6 +233,8 @@ public:
     void set_pre_trans (std::shared_ptr<GncPreTrans> pre_trans) { m_pre_trans = pre_trans; }
     std::shared_ptr<GncPreTrans> get_pre_trans (void) { return m_pre_trans; }
     StrVec verify_essentials (void);
+    void validate_amounts(ErrMap& errors, const StrVec& fields,
+                          const std::vector<GncTransPropType>& types, gnc_commodity* currency);
     void create_split(std::shared_ptr<DraftTransaction> draft_trans);
 
     Account* get_account () { if (m_account) return *m_account; else return nullptr; }
@@ -238,6 +242,7 @@ public:
     ErrMap errors();
 
 private:
+    std::optional<GncNumeric>& numeric_property(GncTransPropType type);
     void UpdateCrossSplitCounters ();
 
     std::shared_ptr<GncPreTrans> m_pre_trans;

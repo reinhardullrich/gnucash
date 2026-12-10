@@ -159,3 +159,10 @@ xaccTransRecordPrice (Transaction *trans, PriceSource source)
     g_return_if_fail(GNC_IS_MOCKTRANSACTION(trans));
     ((MockTransaction*)trans)->recordPrice();
 }
+
+void
+xaccTransVoid (Transaction *trans, const char *reason)
+{
+    ASSERT_TRUE(GNC_IS_MOCKTRANSACTION(trans));
+    gnc_mocktransaction(trans)->void_transaction(reason);
+}

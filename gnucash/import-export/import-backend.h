@@ -269,6 +269,10 @@ void
 gnc_import_TransInfo_set_last_split_info (GNCImportTransInfo *info,
                                           GNCImportLastSplitInfo *lsplit);
 
+/** Preserve source status when an imported transaction is added to the book. */
+void gnc_import_TransInfo_set_source_status (GNCImportTransInfo *info, const char *void_reason,
+                                             gboolean has_reconcile_state);
+
 /** Set the append_text for this TransInfo. */
 void
 gnc_import_TransInfo_set_append_text (GNCImportTransInfo *info,

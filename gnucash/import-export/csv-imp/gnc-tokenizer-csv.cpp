@@ -61,7 +61,6 @@ int GncCsvTokenizer::tokenize()
     std::string buffer;
 
     bool inside_quotes(false);
-    size_t last_quote(0);
 
     m_tokenized_contents.clear();
     std::istringstream in_stream(m_utf8_contents);
@@ -71,22 +70,22 @@ int GncCsvTokenizer::tokenize()
         while (std::getline (in_stream, buffer))
         {
             // --- deal with line breaks in quoted strings
-            buffer = boost::trim_copy (buffer); // Removes trailing newline and spaces
-            last_quote = buffer.find_first_of('"');
-            while (last_quote != std::string::npos)
+            if (!inside_quotes)
+                boost::trim_left(buffer);
+            for (size_t pos = 0; pos < buffer.size(); ++pos)
             {
-                if (last_quote == 0) // Test separately because last_quote - 1 would be out of range
+                if (m_enable_escape && buffer[pos] == '\\' && pos + 1 < buffer.size() &&
+                    (buffer[pos + 1] == '\\' || buffer[pos + 1] == '"'))
+                    ++pos;
+                else if (buffer[pos] == '"')
                     inside_quotes = !inside_quotes;
-                else if (!m_enable_escape || buffer[ last_quote - 1 ] != '\\')
-                    inside_quotes = !inside_quotes;
-
-                last_quote = buffer.find_first_of('"',last_quote+1);
             }
-
+            if (!inside_quotes)
+                boost::trim_right(buffer);
             line.append(buffer);
             if (inside_quotes)
             {
-                line.append(" ");
+                line.push_back('\n');
                 continue;
             }
             // ---
@@ -143,10 +142,16 @@ int GncCsvTokenizer::tokenize()
             line.clear();
         }
     }
-    catch (boost::escaped_list_error &e)
+    catch (const boost::escaped_list_error&)
     {
+        m_tokenized_contents.clear();
         throw (std::range_error N_("There was an error parsing the file."));
     }
 
+    if (inside_quotes)
+    {
+        m_tokenized_contents.clear();
+        throw std::range_error(N_("The file ends inside a quoted field."));
+    }
     return 0;
 }

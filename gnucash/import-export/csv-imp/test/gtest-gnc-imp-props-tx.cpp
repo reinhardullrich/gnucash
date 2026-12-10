@@ -113,6 +113,72 @@ TEST_F(GncImpPropsTxTest, ParseMonetary)
     EXPECT_THROW (parse_monetary ("3000.00.01", 1), std::invalid_argument);
 };
 
+TEST_F(GncImpPropsTxTest, MultisplitRequiresDatedParent)
+{
+    using T = GncTransPropType;
+    auto header = std::make_shared<GncPreTrans>(0, true);
+    header->set(T::DESCRIPTION, "Transfer");
+    EXPECT_TRUE(header->errors().count(T::DATE));
+    GncPreTrans continuation(0, true);
+    header->set(T::DATE, "2025-11-18");
+    EXPECT_TRUE(header->errors().empty());
+    EXPECT_TRUE(continuation.is_part_of(header));
+}
+
+TEST_F(GncImpPropsTxTest, ValidateMappedAmounts)
+{
+    using T = GncTransPropType;
+    gnc_engine_init(0, nullptr);
+    auto book = qof_book_new();
+    auto eur = gnc_commodity_table_lookup(gnc_commodity_table_get_table(book), "CURRENCY", "EUR");
+    auto account = xaccMallocAccount(book);
+    xaccAccountSetCommodity(account, eur);
+    GncPreSplit split(0, 1);
+    split.set_pre_trans(std::make_shared<GncPreTrans>(0, false));
+    split.set_account(account);
+    auto valid = [&](const std::string& debit, const std::string& credit) {
+        split.set(T::AMOUNT, debit);
+        split.set(T::AMOUNT_NEG, credit);
+        auto errors = split.errors();
+        split.validate_amounts(errors, {debit, credit}, {T::AMOUNT, T::AMOUNT_NEG}, eur);
+        return errors.empty();
+    };
+    EXPECT_FALSE(valid("", ""));
+    EXPECT_FALSE(valid("£40", ""));
+    EXPECT_FALSE(valid("", "0.004"));
+    EXPECT_TRUE(valid("", "0.01"));
+    EXPECT_TRUE(valid("€40", ""));
+    EXPECT_TRUE(valid("0", ""));
+    qof_book_destroy(book);
+}
+
+TEST_F(GncImpPropsTxTest, RejectConflictingTransferAmount)
+{
+    using T = GncTransPropType;
+    gnc_engine_init(0, nullptr);
+    auto book = gnc_get_current_book();
+    auto eur = gnc_commodity_table_lookup(gnc_commodity_table_get_table(book), "CURRENCY", "EUR");
+    auto account = xaccMallocAccount(book);
+    xaccAccountSetName(account, "Transfer test");
+    xaccAccountSetCommodity(account, eur);
+    gnc_account_append_child(gnc_book_get_root_account(book), account);
+    GncPreSplit split(0, 1);
+    split.set_pre_trans(std::make_shared<GncPreTrans>(0, false));
+    split.set_account(account);
+    split.set(T::TACCOUNT, "Transfer test");
+    split.set(T::AMOUNT, "75");
+    auto check = [&](const char* amount) {
+        split.set(T::TAMOUNT, amount);
+        auto errors = split.errors();
+        split.validate_amounts(errors, {"75", amount}, {T::AMOUNT, T::TAMOUNT}, eur);
+        return errors;
+    };
+    EXPECT_TRUE(check("-65").count(T::TAMOUNT));
+    EXPECT_TRUE(check("-75").empty());
+    xaccAccountBeginEdit(account);
+    xaccAccountDestroy(account);
+}
+
 TEST_F(GncImpPropsTxTest, ExactPriceStored)
 {
     gnc_engine_init(0, nullptr);
@@ -138,5 +204,12 @@ TEST_F(GncImpPropsTxTest, ExactPriceStored)
         EXPECT_EQ(example.expected, GncNumeric(gnc_price_get_value(price)));
         gnc_price_unref(price);
     }
+    GncImportPrice mismatch(0, 1);
+    mismatch.set_from_commodity(from);
+    mismatch.set_to_currency(to);
+    mismatch.set(GncPricePropType::DATE, "2026-01-02", true);
+    mismatch.set(GncPricePropType::AMOUNT, "£40", true);
+    EXPECT_FALSE(mismatch.errors().empty());
+    EXPECT_FALSE(mismatch.verify_essentials().empty());
     qof_book_destroy(book);
 }

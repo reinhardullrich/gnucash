@@ -2255,7 +2255,8 @@ gnc_gen_trans_list_get_reconcile_after_close_button (GNCImportMainMatcher *info)
 
 static void
 gnc_gen_trans_list_add_trans_internal (GNCImportMainMatcher *gui, Transaction *trans,
-                                       guint32 ref_id, GNCImportLastSplitInfo* lsplit)
+                                       guint32 ref_id, GNCImportLastSplitInfo* lsplit,
+                                       const char* void_reason = nullptr, gboolean has_reconcile_state = false)
 {
     g_assert (gui);
     g_assert (trans);
@@ -2277,6 +2278,7 @@ gnc_gen_trans_list_add_trans_internal (GNCImportMainMatcher *gui, Transaction *t
     GNCImportTransInfo *transaction_info = gnc_import_TransInfo_new (trans, NULL);
     gnc_import_TransInfo_set_ref_id (transaction_info, ref_id);
     gnc_import_TransInfo_set_last_split_info (transaction_info, lsplit);
+    gnc_import_TransInfo_set_source_status (transaction_info, void_reason, has_reconcile_state);
     // It's much faster to gather the imported transactions into a GSList than
     // directly into the treeview.
     gui->temp_trans_list = g_slist_prepend (gui->temp_trans_list, transaction_info);
@@ -2299,6 +2301,13 @@ void gnc_gen_trans_list_add_trans_with_split_data (GNCImportMainMatcher *gui,
                                                    GNCImportLastSplitInfo *lsplit)
 {
     gnc_gen_trans_list_add_trans_internal (gui, trans, 0, lsplit);
+}
+
+void gnc_gen_trans_list_add_trans_with_status (GNCImportMainMatcher *gui, Transaction *trans,
+                                               GNCImportLastSplitInfo *lsplit, const char *void_reason,
+                                               gboolean has_reconcile_state)
+{
+    gnc_gen_trans_list_add_trans_internal (gui, trans, 0, lsplit, void_reason, has_reconcile_state);
 }
 
 /* Return a list of splits from already existing transactions for

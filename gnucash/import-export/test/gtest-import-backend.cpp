@@ -200,6 +200,41 @@ protected:
 
 /* Tests using fixture ImportBackendTest */
 
+TEST_F(ImportBackendTest, VoidOnlyOnAcceptedImport)
+{
+    using namespace testing;
+    ON_CALL(*m_trans, get_split(0)).WillByDefault(Return(m_split));
+    ON_CALL(*m_trans, get_imbalance_value()).WillByDefault(Return(gnc_numeric_zero()));
+    auto info = gnc_import_TransInfo_new(m_trans, m_import_acc);
+    gnc_import_TransInfo_set_source_status(info, "duplicate", false);
+
+    EXPECT_CALL(*m_trans, recordPrice()).Times(0);
+    {
+        InSequence sequence;
+        EXPECT_CALL(*m_trans, void_transaction(StrEq("duplicate")));
+        EXPECT_CALL(*m_trans, commit_edit());
+    }
+    gnc_import_TransInfo_set_action(info, GNCImport_SKIP);
+    EXPECT_FALSE(gnc_import_process_trans_item(m_import_acc, info));
+    gnc_import_TransInfo_set_action(info, GNCImport_ADD);
+    EXPECT_TRUE(gnc_import_process_trans_item(m_import_acc, info));
+    gnc_import_TransInfo_delete(info);
+}
+
+TEST_F(ImportBackendTest, AddPreservesExplicitReconciliation)
+{
+    using namespace testing;
+    ON_CALL(*m_trans, get_split(0)).WillByDefault(Return(m_split));
+    ON_CALL(*m_trans, get_imbalance_value()).WillByDefault(Return(gnc_numeric_zero()));
+    auto info = gnc_import_TransInfo_new(m_trans, m_import_acc);
+    gnc_import_TransInfo_set_source_status(info, nullptr, true);
+    gnc_import_TransInfo_set_action(info, GNCImport_ADD);
+    EXPECT_CALL(*m_split, set_reconcile(_)).Times(0);
+    EXPECT_CALL(*m_split, set_date_reconciled_secs(_)).Times(0);
+    EXPECT_TRUE(gnc_import_process_trans_item(m_import_acc, info));
+    gnc_import_TransInfo_delete(info);
+}
+
 //! Test for function gnc_import_TransInfo_new()
 TEST_F(ImportBackendTest, CreateTransInfo)
 {

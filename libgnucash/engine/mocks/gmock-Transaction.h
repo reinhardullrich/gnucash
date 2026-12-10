@@ -65,6 +65,7 @@ public:
     MOCK_CONST_METHOD0(get_num, const char *());
     MOCK_CONST_METHOD0(is_open, gboolean());
     MOCK_METHOD0(destroy, void());
+    MOCK_METHOD1(void_transaction, void(const char*));
     MOCK_METHOD0(recordPrice, void());
 
 protected:

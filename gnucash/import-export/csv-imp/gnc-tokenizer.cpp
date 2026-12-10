@@ -41,6 +41,7 @@
 #include <go-glib-extras.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <glib/gi18n.h>
 
 std::unique_ptr<GncTokenizer> gnc_tokenizer_factory(GncImpFileFormat fmt)
 {
@@ -79,7 +80,9 @@ GncTokenizer::load_file(const std::string& path)
         throw std::ifstream::failure {msg};
     }
 
-    m_raw_contents = raw_contents;
+    m_utf8_contents.clear();
+    m_tokenized_contents.clear();
+    m_raw_contents.assign(raw_contents, raw_length);
     g_free(raw_contents);
     
     // Guess encoding, user can override if needed later on.
@@ -104,8 +107,11 @@ GncTokenizer::current_file()
 void
 GncTokenizer::encoding(const std::string& encoding)
 {
+    auto decoded = boost::locale::conv::to_utf<char>(m_raw_contents, encoding);
+    if (decoded.find('\0') != std::string::npos)
+        throw std::range_error(_("The file contains a NUL character in the selected encoding."));
+    m_utf8_contents = std::move(decoded);
     m_enc_str = encoding;
-    m_utf8_contents = boost::locale::conv::to_utf<char>(m_raw_contents, m_enc_str);
 
     // While we are converting here, let's also normalize line-endings to "\n"
     // That's what STL expects by default

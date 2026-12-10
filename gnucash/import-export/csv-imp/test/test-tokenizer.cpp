@@ -70,6 +70,7 @@ public:
 protected:
     std::string& get_utf8_contents(std::unique_ptr<GncTokenizer> &tokenizer)
     { return tokenizer->m_utf8_contents; }
+    void set_raw_contents(const std::string& data) { csv_tok->m_raw_contents = data; }
     void set_utf8_contents(std::unique_ptr<GncTokenizer> &tokenizer, const std::string& newcontents)
     { tokenizer->m_utf8_contents = newcontents; }
     void test_gnc_tokenize_helper (const std::string& separators, tokenize_csv_test_data* test_data); // for csv tokenizer
@@ -116,6 +117,15 @@ TEST_F (GncTokenizerTest, load_file_existing)
     EXPECT_EQ(expected_contents, get_utf8_contents (csv_tok));
 }
 
+TEST_F (GncTokenizerTest, RejectDecodedNul)
+{
+    set_raw_contents(std::string("1,2\0,3", 6));
+    EXPECT_THROW(csv_tok->encoding("UTF-8"), std::range_error);
+    set_raw_contents(std::string("1\0,\0" "2\0", 6));
+    csv_tok->encoding("UTF-16LE");
+    EXPECT_EQ("1,2", get_utf8_contents(csv_tok));
+}
+
 TEST_F (GncTokenizerTest, tokenize_from_csv_file)
 {
 
@@ -132,6 +142,18 @@ TEST_F (GncTokenizerTest, tokenize_from_csv_file)
     EXPECT_EQ(8ul, tokens[1].size());
     EXPECT_EQ(std::string("Date"), tokens.at(0).at(0));
     EXPECT_EQ(std::string("1,100.00"), tokens.at(1).at(6));
+}
+
+TEST_F (GncTokenizerTest, quoted_newlines)
+{
+    set_utf8_contents(csv_tok, "75,\"line one  \n\n  line two\"\n90,next\n");
+    csv_tok->tokenize();
+    ASSERT_EQ(2u, csv_tok->get_tokens().size());
+    EXPECT_EQ("line one  \n\n  line two", csv_tok->get_tokens().at(0).at(1));
+
+    set_utf8_contents(csv_tok, "75,first\n90,\"unterminated\n35,later\n");
+    EXPECT_THROW(csv_tok->tokenize(), std::range_error);
+    EXPECT_TRUE(csv_tok->get_tokens().empty());
 }
 
 /* Test parsing for several different prepared strings

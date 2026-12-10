@@ -139,6 +139,7 @@ void GncImportPrice::set (GncPricePropType prop_type, const std::string& value, 
 
             case GncPricePropType::AMOUNT:
                 m_amount.reset();
+                m_amount_text = value;
                 m_amount = parse_amount_price (value, m_currency_format); // Throws if parsing fails
                 break;
 
@@ -253,6 +254,8 @@ std::string GncImportPrice::verify_essentials (void)
         return _("No amount column.");
     else if (!m_to_currency)
         return _("No 'Currency to'.");
+    else if (!csv_currency_symbol_matches(m_amount_text, *m_to_currency))
+        return _("The price currency symbol does not match the selected currency.");
     else if (!m_from_commodity)
         return _("No 'Commodity from'.");
     else if (gnc_commodity_equal (*m_from_commodity, *m_to_currency))
@@ -341,8 +344,11 @@ static std::string gen_err_str (std::map<GncPricePropType, std::string>& errors)
     return full_error;
 }
 
-std::string GncImportPrice::errors ()
+std::string GncImportPrice::errors (gnc_commodity* default_currency)
 {
+    auto currency = m_to_currency.value_or(default_currency);
+    if (m_amount && currency && !csv_currency_symbol_matches(m_amount_text, currency))
+        return _("The price currency symbol does not match the selected currency.");
     return gen_err_str (m_errors);
 }
 

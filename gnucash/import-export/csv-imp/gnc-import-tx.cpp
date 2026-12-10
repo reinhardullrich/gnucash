@@ -424,8 +424,8 @@ void GncTxImport::tokenize (bool guessColTypes)
         return;
 
     uint32_t max_cols = 0;
-    m_tokenizer->tokenize();
     m_parsed_lines.clear();
+    m_tokenizer->tokenize();
     for (auto tokenized_line : m_tokenizer->get_tokens())
     {
         auto length = tokenized_line.size();
@@ -587,6 +587,25 @@ std::string GncTxImport::verify (bool with_acct_errors)
 
     verify_column_selections (error_msg);
 
+    std::shared_ptr<GncPreTrans> parent;
+    gnc_commodity* currency = nullptr;
+    for (auto& line : m_parsed_lines)
+    {
+        auto split = std::get<PL_PRESPLIT>(line);
+        auto transaction = split->get_pre_trans();
+        if (transaction != parent)
+        {
+            parent = transaction;
+            currency = parent->currency_for(split->get_account());
+        }
+        auto errors = transaction->errors();
+        errors.merge(split->errors());
+        for (const auto& message : split->verify_essentials())
+            errors.emplace(GncTransPropType::NONE, message);
+        split->validate_amounts(errors, std::get<PL_INPUT>(line), m_settings.m_column_types, currency);
+        std::get<PL_ERROR>(line) = std::move(errors);
+    }
+
     update_skipped_lines (std::nullopt, std::nullopt, std::nullopt, std::nullopt);
 
     auto have_line_errors = false;
@@ -635,27 +654,10 @@ std::shared_ptr<DraftTransaction> GncTxImport::trans_properties_to_trans (std::v
     auto account = split_props->get_account();
 
     QofBook* book = gnc_account_get_book (account);
-    gnc_commodity* currency = xaccAccountGetCommodity (account);
-    if (!gnc_commodity_is_currency(currency))
-        currency = gnc_account_get_currency_or_parent (account);
-
-    auto draft_trans = trans_props->create_trans (book, currency);
+    auto draft_trans = trans_props->create_trans (book, trans_props->currency_for(account));
 
     if (draft_trans)
     {
-        /* We're about to continue with a new transaction
-         * Time to do some closing actions on the previous one
-         */
-        if (m_current_draft && m_current_draft->void_reason)
-        {
-            /* The import data specifies this transaction was voided.
-             * So void the created transaction as well.
-             * Attention: this assumes the imported transaction was balanced.
-             * If not, this will cause an imbalance split to be added automatically!
-             */
-            xaccTransCommitEdit (m_current_draft->trans);
-            xaccTransVoid (m_current_draft->trans, m_current_draft->void_reason->c_str());
-        }
         m_current_draft = draft_trans;
         m_current_draft->void_reason = trans_props->get_void_reason();
         created_trans = true;
@@ -746,6 +748,7 @@ void GncTxImport::create_transactions ()
 
     /* Drop all existing draft transactions */
     m_transactions.clear();
+    m_current_draft.reset();
 
     m_parent = nullptr;
 
@@ -761,6 +764,7 @@ void GncTxImport::create_transactions ()
         /* Should not throw anymore, otherwise verify needs revision */
         create_transaction (parsed_lines_it);
     }
+
 }
 
 
