@@ -669,8 +669,10 @@ StockTransactionEntry::set_value(gnc_numeric amount)
         return;
     }
 
-    m_value = gnc_numeric_abs(amount);
-    m_debit_side = m_fieldmask_debit_side != gnc_numeric_negative_p (amount);
+    // Only fields that accept signed values (such as capital gains) can switch sides.
+    auto reverse = m_allow_negative && gnc_numeric_negative_p(amount);
+    m_value = reverse ? gnc_numeric_neg(amount) : amount;
+    m_debit_side = m_fieldmask_debit_side != reverse;
 
     PINFO("Set %s value to %" PRId64 "/%" PRId64, m_action, m_value.num, m_value.denom);
 }
@@ -864,6 +866,13 @@ StockTransactionStockEntry::validate_amount(Logger& logger) const
         return;
     }
 
+    auto scu = xaccAccountGetCommoditySCU(m_account);
+    if (gnc_numeric_check(gnc_numeric_convert(m_amount, scu, GNC_HOW_RND_NEVER)))
+    {
+        add_error_str(N_("The number of shares cannot be represented exactly in the stock account."));
+        return;
+    }
+
     if (m_input_new_balance)
     {
         auto amount = gnc_numeric_add_fixed(m_debit_side ? m_amount : gnc_numeric_neg(m_amount), m_balance);
@@ -885,10 +894,11 @@ StockTransactionStockEntry::validate_amount(Logger& logger) const
     if (!gnc_numeric_positive_p(m_amount))
         add_error_str(N_("Stock amount must be positive."));
 
-    auto new_bal = gnc_numeric_add_fixed(m_balance, m_amount);
-    if (gnc_numeric_positive_p(m_balance) && gnc_numeric_negative_p(new_bal))
+    if (!m_debit_side && gnc_numeric_positive_p(m_balance) &&
+        gnc_numeric_compare(m_amount, m_balance) > 0)
         add_error_str(N_("Cannot sell more units than owned."));
-    else if (gnc_numeric_negative_p(m_balance) && gnc_numeric_positive_p(new_bal))
+    else if (m_debit_side && gnc_numeric_negative_p(m_balance) &&
+             gnc_numeric_compare(gnc_numeric_neg(m_amount), m_balance) < 0)
         add_error_str(N_("Cannot cover buy more units than owed."));
 }
 
@@ -1121,6 +1131,20 @@ class StockAssistantModel
 
     EntryVec m_list_of_splits;
 
+    gnc_numeric balance_on_transaction_date() const
+    {
+        return xaccAccountGetBalanceAsOfDate(m_acct, gnc_time64_get_day_end(m_transaction_date));
+    }
+
+    bool validate_stock_entry()
+    {
+        if (!gnc_numeric_equal(m_stock_entry->get_balance(), balance_on_transaction_date()))
+            m_logger.error(_("The share balance has changed. Return to the transaction type page to review the trade."));
+        if (m_stock_entry->enabled() || m_stock_entry->has_amount())
+            m_stock_entry->validate_amount(m_logger);
+        return !m_logger.has_errors();
+    }
+
 public:
   StockAssistantModel(Account *account)
       : m_acct{account}, m_currency{gnc_account_get_currency_or_parent(
@@ -1247,8 +1271,7 @@ bool
 StockAssistantModel::maybe_reset_txn_types ()
 {
     auto old_bal = m_stock_entry->get_balance();
-    auto new_bal = xaccAccountGetBalanceAsOfDate
-        (m_acct, gnc_time64_get_day_end (m_transaction_date));
+    auto new_bal = balance_on_transaction_date();
     if (m_txn_types_date && m_txn_types_date == m_transaction_date &&
         gnc_numeric_equal (old_bal, new_bal))
         return false;
@@ -1317,6 +1340,7 @@ StockAssistantModel::generate_list_of_splits() {
 
     m_logger.clear();
     m_list_of_splits.clear();
+    validate_stock_entry();
 
     GncNumeric debit{};
     GncNumeric credit{};
@@ -1330,7 +1354,6 @@ StockAssistantModel::generate_list_of_splits() {
 
     if (m_stock_entry->enabled()  || m_stock_entry->has_amount())
     {
-        m_stock_entry->validate_amount(m_logger);
         m_list_of_splits.push_back(m_stock_entry.get());
 
         auto price{m_stock_entry->calculate_price()};
@@ -1436,9 +1459,11 @@ StockAssistantModel::generate_list_of_splits() {
 std::tuple<bool, Transaction*>
 StockAssistantModel::create_transaction ()
 {
-    if (!m_ready_to_create)
+    // Account balances and share precision may change while the preview is open.
+    if (!m_ready_to_create || !validate_stock_entry())
     {
         PERR ("errors exist. cannot create transaction.");
+        m_ready_to_create = false;
         m_list_of_splits.clear();
         return {false, nullptr};
     }
@@ -2663,7 +2688,12 @@ StockAssistantController::finish()
     auto [success, trans] = m_model->create_transaction();
     gnc_resume_gui_refresh ();
 
-    if (success && trans)
+    if (!success)
+    {
+        m_view.prepare(PAGE_FINISH, m_model.get());
+        return;
+    }
+    if (trans)
     {
         auto split = xaccTransFindSplitByAccount (trans, m_model->account());
         if (split)

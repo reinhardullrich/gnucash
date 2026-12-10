@@ -881,6 +881,7 @@ void gncEntryCopy (const GncEntry *src, GncEntry *dest, gboolean add_entry)
     dest->b_price			= src->b_price;
     dest->b_taxable		= src->b_taxable;
     dest->b_taxincluded		= src->b_taxincluded;
+    dest->b_payment = src->b_payment;
     dest->billable		= src->billable;
     dest->billto			= src->billto;
 

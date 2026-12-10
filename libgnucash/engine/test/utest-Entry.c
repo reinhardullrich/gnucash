@@ -123,6 +123,23 @@ test_entry_basics ( Fixture *fixture, gconstpointer pData )
 }
 
 static void
+test_copy_payment_type (Fixture *fixture, gconstpointer unused)
+{
+    GncEntry *src = gncEntryCreate (fixture->book);
+    GncEntry *copy = gncEntryCreate (fixture->book);
+    gncEntrySetBillPayment (src, GNC_PAYMENT_CARD);
+    gncEntryCopy (src, copy, FALSE);
+    g_assert_cmpint (gncEntryGetBillPayment (copy), ==, GNC_PAYMENT_CARD);
+    gncEntrySetBillPayment (src, GNC_PAYMENT_CASH);
+    gncEntryCopy (src, copy, FALSE);
+    g_assert_cmpint (gncEntryGetBillPayment (copy), ==, GNC_PAYMENT_CASH);
+    gncEntryBeginEdit (src);
+    gncEntryDestroy (src);
+    gncEntryBeginEdit (copy);
+    gncEntryDestroy (copy);
+}
+
+static void
 test_entry_rounding ( Fixture *fixture, gconstpointer pData )
 {
     GncEntry *entry = gncEntryCreate(fixture->book);
@@ -285,5 +302,6 @@ void
 test_suite_gncEntry ( void )
 {
     GNC_TEST_ADD( suitename, "basics", Fixture, NULL, setup, test_entry_basics, teardown );
+    GNC_TEST_ADD( suitename, "copy payment type", Fixture, NULL, setup, test_copy_payment_type, teardown );
     GNC_TEST_ADD( suitename, "value rounding", Fixture, NULL, setup, test_entry_rounding, teardown );
 }

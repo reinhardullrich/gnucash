@@ -229,6 +229,47 @@ TEST_F(StockAssistantTest, testFailureModes)
     EXPECT_FALSE (success_create); // no transaction created.
 }
 
+TEST_F(StockAssistantTest, RejectsInvalidPurchasesBeforePosting)
+{
+    StockAssistantModel model(stock_account);
+    instantiate_model(model, easyTestCases[0]);
+    model.stock_entry()->set_amount(gnc_numeric_create(1, 1000));
+    EXPECT_FALSE(std::get<0>(model.generate_list_of_splits()));
+
+    model.stock_entry()->set_amount(gnc_numeric_create(1, 100));
+    EXPECT_TRUE(std::get<0>(model.generate_list_of_splits()));
+
+    model.stock_entry()->set_value(gnc_numeric_create(-24, 1));
+    model.cash_entry()->set_value(gnc_numeric_create(-24, 1));
+    model.fees_entry()->set_value(gnc_numeric_zero());
+    EXPECT_FALSE(std::get<0>(model.generate_list_of_splits()));
+    EXPECT_FALSE(std::get<0>(model.create_transaction()));
+    EXPECT_TRUE(xaccAccountGetSplits(stock_account).empty());
+}
+
+TEST_F(StockAssistantTest, LimitsLongSalesToAvailableShares)
+{
+    StockAssistantModel opening(stock_account);
+    instantiate_model(opening, easyTestCases[0]); // 100 shares
+    ASSERT_TRUE(std::get<0>(opening.generate_list_of_splits()));
+    ASSERT_TRUE(std::get<0>(opening.create_transaction()));
+
+    StockAssistantModel sale(stock_account);
+    instantiate_model(sale, easyTestCases[2]);
+    sale.stock_entry()->set_amount(gnc_numeric_create(101, 1));
+    EXPECT_FALSE(std::get<0>(sale.generate_list_of_splits()));
+    sale.stock_entry()->set_amount(gnc_numeric_create(100, 1));
+    ASSERT_TRUE(std::get<0>(sale.generate_list_of_splits()));
+
+    StockAssistantModel other_sale(stock_account);
+    instantiate_model(other_sale, easyTestCases[2]); // sell 75 before applying the first sale
+    ASSERT_TRUE(std::get<0>(other_sale.generate_list_of_splits()));
+    ASSERT_TRUE(std::get<0>(other_sale.create_transaction()));
+    EXPECT_FALSE(std::get<0>(sale.create_transaction()));
+    EXPECT_FALSE(std::get<0>(sale.generate_list_of_splits()));
+    EXPECT_TRUE(gnc_numeric_equal(xaccAccountGetBalance(stock_account), gnc_numeric_create(25, 1)));
+}
+
 static void dump_acct (Account *acct)
 {
     auto bal = GncNumeric(0);
