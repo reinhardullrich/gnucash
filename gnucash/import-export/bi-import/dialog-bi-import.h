@@ -51,6 +51,7 @@ enum _bi_import_result
     RESULT_OK,
     RESULT_OPEN_FAILED,
     RESULT_ERROR_IN_REGEXP,
+    RESULT_READ_FAILED,
 };
 typedef enum _bi_import_result bi_import_result;
 

@@ -2,6 +2,7 @@
 #include <config.h>
 #include <gtest/gtest.h>
 #include <libguile.h>
+#include <glib/gstdio.h>
 #include "gnc-engine.h"
 #include "gnc-ui-util.h"
 #include "gnc-session.h"
@@ -30,17 +31,20 @@ TEST(InvoiceImport, InvalidAmountRejectsWholeInvoice)
             gtk_list_store_set(store, &iter, col, "", -1);
         gtk_list_store_set(store, &iter, ID, id, OWNER_ID, "C1", ACCOUNT, "Income",
                            QUANTITY, quantity, PRICE, price, DISCOUNT, discount, -1);
+        return iter;
     };
     append("invalid price", "1", "25", "");
     append("", "2", "25.0O", "");
     append("invalid quantity", "2 units", "25", "");
     append("invalid discount", "2", "25", "5x");
+    auto unknown_tax = append("invalid tax", "1", "25", "");
+    gtk_list_store_set(store, &unknown_tax, TAXABLE, "yes", TAX_TABLE, "Unknown", -1);
     append("valid", "", "25", "0");
     g_autoptr(GString) info = g_string_new(nullptr);
     guint fixed{}, ignored{};
     char type[] = "INVOICE";
     gnc_bi_import_fix_bis(store, &fixed, &ignored, info, type);
-    EXPECT_EQ(4u, ignored);
+    EXPECT_EQ(5u, ignored);
     GtkTreeIter remaining;
     auto model = GTK_TREE_MODEL(store);
     ASSERT_EQ(1, gtk_tree_model_iter_n_children(model, nullptr));
@@ -51,4 +55,33 @@ TEST(InvoiceImport, InvalidAmountRejectsWholeInvoice)
     EXPECT_STREQ("valid", id);
     EXPECT_STREQ("1", quantity);
     gnc_clear_current_session();
+}
+
+TEST(InvoiceImport, LongItemStaysOnOneRow)
+{
+    g_autofree char* path = nullptr;
+    auto fd = g_file_open_tmp("gnc-long-invoice-XXXXXX", &path, nullptr);
+    ASSERT_GE(fd, 0);
+    g_close(fd, nullptr);
+    std::string description(1600, 'a');
+    auto csv = description + ";75\r\nlast;25";
+    ASSERT_TRUE(g_file_set_contents(path, csv.c_str(), csv.size(), nullptr));
+    GType types[N_COLUMNS];
+    for (auto& type : types) type = G_TYPE_STRING;
+    g_autoptr(GtkListStore) store = gtk_list_store_newv(N_COLUMNS, types);
+    bi_import_stats stats{};
+    auto result = gnc_bi_import_read_file(path, "^(?<desc>[^;]+);(?<price>[0-9]+)$",
+                                          store, 0, &stats);
+    g_unlink(path);
+    ASSERT_EQ(RESULT_OK, result);
+    g_string_free(stats.ignored_lines, TRUE);
+    EXPECT_EQ(2u, stats.n_imported);
+    EXPECT_EQ(0u, stats.n_ignored);
+    GtkTreeIter iter;
+    ASSERT_TRUE(gtk_tree_model_get_iter_first(GTK_TREE_MODEL(store), &iter));
+    g_autofree char* desc = nullptr;
+    g_autofree char* price = nullptr;
+    gtk_tree_model_get(GTK_TREE_MODEL(store), &iter, DESC, &desc, PRICE, &price, -1);
+    EXPECT_STREQ(description.c_str(), desc);
+    EXPECT_STREQ("75", price);
 }

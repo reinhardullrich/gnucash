@@ -194,4 +194,8 @@ TransTestFunctions* _utest_trans_fill_functions (void);
 /*@}*/
 
 
+// Journal replay applies the original void time and notes to the recovered splits.
+void xaccTransVoidAtTime(Transaction*, const char* reason, time64 when);
+const char* xaccTransGetVoidFormerNotes(const Transaction*);
+
 #endif /* XACC_TRANSACTION_P_H */

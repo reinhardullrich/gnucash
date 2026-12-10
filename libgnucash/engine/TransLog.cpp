@@ -57,12 +57,7 @@ static QofLogModule log_module = "gnc.translog";
  *       No, using a perl script to analyze a file that's supposed to
  *       be human readable is not a contradication in terms -- that's
  *       exactly the point.
- * (2.b) Use tabs as a human friendly field separator; its also a
- *       character that does not (should not) appear naturally anywhere
- *       in the data, as it serves no formatting purpose in the current
- *       GUI design.  (hack alert -- this is not currently tested for
- *       or enforced, so this is a very unsafe assumption. Maybe
- *       urlencoding should be used.)
+ * (2.b) Escape field and line separators in free text.
  * (2.c) Don't print redundant information in a single record. This
  *       would just confuse any potential user of this file.
  * (2.d) Saving space, being compact is not a priority, I don't think.
@@ -115,6 +110,12 @@ xaccReopenLog (void)
     }
 }
 
+
+const char*
+xaccLogGetBaseName(void)
+{
+    return log_base_name.c_str();
+}
 
 void
 xaccLogSetBaseName (const char *basepath)
@@ -213,6 +214,22 @@ xaccCloseLog (void)
 /********************************************************************\
 \********************************************************************/
 
+static std::string
+log_text(const char* text)
+{
+    std::string result;
+    for (auto p = text; p && *p; ++p)
+        switch (*p)
+        {
+        case '%': result += "%25"; break;
+        case '\t': result += "%09"; break;
+        case '\r': result += "%0D"; break;
+        case '\n': result += "%0A"; break;
+        default: result += *p;
+        }
+    return result;
+}
+
 void
 xaccTransWriteLog (Transaction *trans, char flag)
 {
@@ -234,6 +251,7 @@ xaccTransWriteLog (Transaction *trans, char flag)
     gnc_time64_to_iso8601_buff (trans->date_posted, dpost);
     guid_to_string_buff (xaccTransGetGUID(trans), trans_guid_str);
     trans_notes = xaccTransGetNotes(trans);
+    const bool is_void = xaccTransGetVoidStatus(trans);
     auto currency = gnc_commodity_get_unique_name(xaccTransGetCurrency(trans));
     trans_log_stream << "===== START\n";
 
@@ -268,16 +286,30 @@ xaccTransWriteLog (Transaction *trans, char flag)
                          << dent << '\t'
                          << dpost << '\t'
                          << acc_guid_str << '\t'
-                         << (accname ? accname : "") << '\t'
-                         << (trans->num ? trans->num : "") << '\t'
-                         << (trans->description ? trans->description : "") << '\t'
-                         << (trans_notes ? trans_notes : "") << '\t'
-                         << (split->memo ? split->memo : "") << '\t'
-                         << (split->action ? split->action : "") << '\t'
+                         << log_text(accname) << '\t'
+                         << log_text(trans->num) << '\t'
+                         << log_text(trans->description) << '\t'
+                         << log_text(trans_notes) << '\t'
+                         << log_text(split->memo) << '\t'
+                         << log_text(split->action) << '\t'
                          << split->reconciled << '\t'
                          << gnc_numeric_num(amt) << '/' << gnc_numeric_denom(amt) << '\t'
                          << gnc_numeric_num(val) << '/' << gnc_numeric_denom(val) << '\t'
-                         << drecn << '\t' << (currency ? currency : "") << '\n';
+                         << drecn << '\t' << log_text(currency) << '\t';
+        if (is_void)
+        {
+            auto former_amount = xaccSplitVoidFormerAmount(split);
+            auto former_value = xaccSplitVoidFormerValue(split);
+            trans_log_stream << xaccTransGetVoidTime(trans) << '\t'
+                             << log_text(xaccTransGetVoidReason(trans)) << '\t'
+                             << log_text(xaccTransGetVoidFormerNotes(trans)) << '\t'
+                             << log_text(xaccTransGetReadOnly(trans)) << '\t'
+                             << former_amount.num << '/' << former_amount.denom << '\t'
+                             << former_value.num << '/' << former_value.denom;
+        }
+        else
+            trans_log_stream << "\t\t\t\t\t";
+        trans_log_stream << '\n';
     }
 
     trans_log_stream << "===== END" << std::endl;

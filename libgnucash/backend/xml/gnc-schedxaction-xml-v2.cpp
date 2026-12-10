@@ -509,7 +509,7 @@ sx_defer_inst_count_handler (xmlNodePtr node, gpointer gpTSD)
 struct dom_tree_handler sx_defer_dom_handlers[] =
 {
     /* tag name, handler, opt, ? */
-    { SX_LAST,           sx_defer_last_handler,       1, 0 },
+    { SX_LAST,           sx_defer_last_handler,       0, 0 },
     { SX_REM_OCCUR,      sx_defer_rem_occur_handler,  1, 0 },
     { SX_INSTANCE_COUNT, sx_defer_inst_count_handler, 1, 0 },
     { NULL, NULL, 0, 0 }

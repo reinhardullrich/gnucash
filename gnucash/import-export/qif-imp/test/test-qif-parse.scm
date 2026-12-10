@@ -19,6 +19,7 @@
   (test-qif-parse:parse-numbers/format)
   (test-qif-split:parse-category)
   (test-split-allocations)
+  (test-amount-fields)
   (test-end "test-qif-imp"))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -365,3 +366,25 @@
     (allocate "100" '(($ . "60") ($ . "30"))))
   (test-equal "percentage without a total" #f
     (allocate #f '((% . "100")))))
+
+(define (test-amount-fields)
+  (define (parse fields)
+    (let* ((file (make-qif-file))
+           (port (mkstemp! (string-copy "qif-amounts-XXXXXX")))
+           (path (port-filename port)))
+      (dynamic-wind
+        (lambda ()
+          (display "!Type:Bank\nD12/31/2025\nPTest\n" port)
+          (display fields port)
+          (display "\n^\n" port)
+          (close-port port))
+        (lambda ()
+          (qif-file:read-file file path (make-ticker-map) #f)
+          (and (null? (qif-file:parse-fields file #f))
+               (map qif-split:amount (qif-xtn:splits (car (qif-file:xtns file))))))
+        (lambda () (delete-file path)))))
+  (test-equal "late total must match splits" #f (parse "SFood\n$60\nSTravel\n$30\nT100"))
+  (test-equal "late matching total" 100 (apply + (parse "SFood\n$60\nSTravel\n$40\nU100")))
+  (test-equal "truncated total alone" #f (parse "T..."))
+  (test-equal "complete U before truncated T" '(125/2) (parse "U62.50\nT..."))
+  (test-equal "complete U after truncated T" '(125/2) (parse "T...\nU62.50")))

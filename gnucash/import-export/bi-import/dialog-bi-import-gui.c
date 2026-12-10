@@ -231,6 +231,10 @@ gnc_bi_import_gui_ok_cb (GtkWidget *widget, gpointer data)
     {
         gnc_error_dialog (GTK_WINDOW (gui->dialog), _("The input file can not be opened."));
     }
+    else if (res == RESULT_READ_FAILED)
+    {
+        gnc_error_dialog(GTK_WINDOW(gui->dialog), _("The input file could not be read completely."));
+    }
     else if (res ==  RESULT_ERROR_IN_REGEXP)
     {
         //gnc_error_dialog (GTK_WINDOW (gui->dialog), "The regular expression is faulty:\n\n%s", stats.err->str);

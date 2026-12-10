@@ -662,6 +662,15 @@
       </recurrence:start>
     </gnc:recurrence>
   </sx:schedule>
+  <sx:deferredInstance>
+    <sx:rem-occur>3</sx:rem-occur>
+    <sx:instanceCount>0</sx:instanceCount>
+  </sx:deferredInstance>
+  <sx:deferredInstance>
+    <sx:last><gdate>2009-09-02</gdate></sx:last>
+    <sx:rem-occur>2</sx:rem-occur>
+    <sx:instanceCount>1</sx:instanceCount>
+  </sx:deferredInstance>
 </gnc:schedxaction>
 <gnc:schedxaction version="2.0.0">
   <sx:id type="guid">a03b18a04af6fd3ed5727140c5eac891</sx:id>

@@ -1470,6 +1470,7 @@ gnc_sx_instance_model_effect_change(GncSxInstanceModel *model,
         if (g_list_length(instances->instance_list) == 0)
             continue;
 
+        gnc_sx_begin_edit(instances->sx);
         last_occur_date = (GDate*) xaccSchedXactionGetLastOccurDate(instances->sx);
         instance_count = gnc_sx_get_instance_count(instances->sx, NULL);
         remain_occur_count = xaccSchedXactionGetRemOccur(instances->sx);
@@ -1550,6 +1551,7 @@ gnc_sx_instance_model_effect_change(GncSxInstanceModel *model,
         xaccSchedXactionSetLastOccurDate(instances->sx, last_occur_date);
         gnc_sx_set_instance_count(instances->sx, instance_count);
         xaccSchedXactionSetRemOccur(instances->sx, remain_occur_count);
+        gnc_sx_commit_edit(instances->sx);
     }
 }
 

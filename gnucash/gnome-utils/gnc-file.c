@@ -1670,6 +1670,7 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
 
     save_in_progress++;
 
+    g_autofree gchar *source_log = g_strdup(xaccLogGetBaseName());
     new_session = qof_session_new (NULL);
     qof_session_begin (new_session, newfile, SESSION_NEW_STORE);
 
@@ -1690,12 +1691,7 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
         /* if user says cancel, we should break out */
         if (!gnc_verify_dialog (parent, FALSE, format, name ))
         {
-            xaccLogDisable();
-            qof_session_destroy (new_session);
-            xaccLogEnable();
-            g_free (newfile);
-            save_in_progress--;
-            return;
+            goto discard_destination;
         }
         qof_session_begin (new_session, newfile, SESSION_NEW_OVERWRITE);
     }
@@ -1729,12 +1725,7 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
     if (ERR_BACKEND_NO_ERR != io_err)
     {
         show_session_error (parent, io_err, newfile, GNC_FILE_DIALOG_SAVE);
-        xaccLogDisable();
-        qof_session_destroy (new_session);
-        xaccLogEnable();
-        g_free (newfile);
-        save_in_progress--;
-        return;
+        goto discard_destination;
     }
 
     /* If the new "file" is a database, attempt to store the password
@@ -1748,12 +1739,7 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
     {
         gnc_error_dialog(parent, "%s", _("GnuCash could not release the source database lock. "
                                          "Close other database readers and try again."));
-        xaccLogDisable();
-        qof_session_destroy(new_session);
-        xaccLogEnable();
-        g_free(newfile);
-        save_in_progress--;
-        return;
+        goto discard_destination;
     }
 
     /* Prevent race condition between swapping the contents of the two
@@ -1788,6 +1774,7 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
         qof_event_suspend();
         qof_session_swap_data( new_session, session );
         qof_session_destroy( new_session );
+        xaccLogSetBaseName(source_log);
         new_session = NULL;
         qof_event_resume();
     }
@@ -1811,6 +1798,15 @@ gnc_file_do_save_as (GtkWindow *parent, const char* filename)
 
     g_free (newfile);
     LEAVE (" ");
+    return;
+
+discard_destination:
+    xaccLogDisable();
+    qof_session_destroy(new_session);
+    xaccLogEnable();
+    xaccLogSetBaseName(source_log);
+    g_free(newfile);
+    save_in_progress--;
 }
 
 void

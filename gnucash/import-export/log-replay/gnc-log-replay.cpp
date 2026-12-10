@@ -60,7 +60,7 @@ enum Column
 {
     Action, TransGuid, SplitGuid, TimeNow, DateEntered, DatePosted, AccountGuid, AccountName,
     Number, Description, Notes, Memo, SplitAction, Reconciled, Amount, Value, DateReconciled,
-    Currency
+    Currency, VoidTime, VoidReason, FormerNotes, ReadOnly, FormerAmount, FormerValue
 };
 
 struct Row
@@ -68,7 +68,7 @@ struct Row
     std::vector<std::string> fields;
     GncGUID split_guid{};
     Account* account{};
-    gnc_numeric amount{}, value{};
+    gnc_numeric amount{}, value{}, former_amount{}, former_value{};
 };
 
 bool read_line(FILE* file, std::string& line)
@@ -88,18 +88,36 @@ bool read_line(FILE* file, std::string& line)
     return !ferror(file) && !line.empty();
 }
 
+static unsigned journal_columns(const std::string& header)
+{
+    if (header == GNC_TRANS_LOG_HEADER) return FormerValue + 1;
+    if (header == GNC_TRANS_LOG_CURRENCY_HEADER) return Currency + 1;
+    if (header == GNC_TRANS_LOG_LEGACY_HEADER) return Currency;
+    return 0;
+}
+
 // A C record is the complete set of splits after the edit. Validate it before
 // touching the book so an interrupted journal can't create half a transaction.
-const char* replay_record(FILE* file, bool has_currency, QofBook* book)
+const char* replay_record(FILE* file, unsigned columns, QofBook* book)
 {
+    const bool has_currency = columns > Currency;
+    const bool has_void_fields = columns > VoidTime;
     std::vector<Row> rows;
     std::string line;
     while (read_line(file, line) && line != "===== END")
     {
         auto& row = rows.emplace_back();
         boost::split(row.fields, line, boost::is_any_of("\t"));
-        if (row.fields.size() != (has_currency ? Currency + 1u : Currency))
+        if (row.fields.size() != columns)
             return _("Unexpected number of fields in a transaction.");
+        if (has_void_fields)
+            for (auto col : {AccountName, Number, Description, Notes, Memo, SplitAction, Currency,
+                             VoidReason, FormerNotes, ReadOnly})
+            {
+                g_autofree char* text = g_uri_unescape_string(row.fields[col].c_str(), nullptr);
+                if (!text) return _("Invalid escaped text in the log.");
+                row.fields[col] = text;
+            }
     }
     if (line != "===== END")
         return _("The log ends before the transaction is complete.");
@@ -133,6 +151,14 @@ const char* replay_record(FILE* file, bool has_currency, QofBook* book)
     if (has_currency && !currency)
         return _("The transaction currency is missing from the book or log.");
 
+    const bool is_void = has_void_fields && !first[VoidTime].empty();
+    gint64 void_time{};
+    char timestamp[64]{};
+    if (is_void && (!g_ascii_string_to_signed(first[VoidTime].c_str(), 10, G_MININT64,
+                                              G_MAXINT64 - 1, &void_time, nullptr) ||
+                    gnc_time64_to_iso8601_buff(void_time, timestamp) == timestamp))
+        return _("Invalid void time in the log.");
+
     std::set<std::string> split_ids;
     const bool infer_currency = !has_currency && !currency;
     for (auto& row : rows)
@@ -150,6 +176,24 @@ const char* replay_record(FILE* file, bool has_currency, QofBook* book)
         row.value = gnc_numeric_from_string(f[Value].c_str());
         if (gnc_numeric_check(row.amount) || gnc_numeric_check(row.value))
             return _("Invalid split amount or value.");
+        if (has_void_fields)
+        {
+            for (auto col : {VoidTime, VoidReason, FormerNotes, ReadOnly})
+                if (f[col] != first[col] || (!is_void && !f[col].empty()))
+                    return _("Conflicting void information in the log.");
+        }
+        if (is_void)
+        {
+            row.former_amount = gnc_numeric_from_string(f[FormerAmount].c_str());
+            row.former_value = gnc_numeric_from_string(f[FormerValue].c_str());
+            if (gnc_numeric_check(row.former_amount) || gnc_numeric_check(row.former_value) ||
+                !gnc_numeric_zero_p(row.amount) || !gnc_numeric_zero_p(row.value) ||
+                f[Reconciled] != std::string(1, VREC))
+                return _("The log contains an incomplete voided transaction.");
+        }
+        else if (f[Reconciled] == std::string(1, VREC) ||
+                 (has_void_fields && (!f[FormerAmount].empty() || !f[FormerValue].empty())))
+            return _("The log does not contain the original amounts of the voided transaction.");
         if (infer_currency)
         {
             auto commodity = xaccAccountGetCommodity(row.account);
@@ -171,6 +215,8 @@ const char* replay_record(FILE* file, bool has_currency, QofBook* book)
     }
     else
         xaccTransBeginEdit(trans);
+    if (xaccTransGetVoidStatus(trans))
+        xaccTransUnvoid(trans);
     g_autofree char* read_only = g_strdup(xaccTransGetReadOnly(trans));
     if (read_only) xaccTransClearReadOnly(trans);
     xaccTransSetCurrency(trans, currency);
@@ -180,7 +226,7 @@ const char* replay_record(FILE* file, bool has_currency, QofBook* book)
         xaccTransSetDatePostedSecs(trans, gnc_iso8601_to_time64_gmt(first[DatePosted].c_str()));
     xaccTransSetNum(trans, first[Number].c_str());
     xaccTransSetDescription(trans, first[Description].c_str());
-    xaccTransSetNotes(trans, first[Notes].c_str());
+    xaccTransSetNotes(trans, first[is_void ? FormerNotes : Notes].c_str());
 
     std::set<Split*> removed;
     for (auto node = xaccTransGetSplitList(trans); node; node = node->next)
@@ -202,11 +248,17 @@ const char* replay_record(FILE* file, bool has_currency, QofBook* book)
         if (!f[DateReconciled].empty())
             xaccSplitSetDateReconciledSecs(split, gnc_iso8601_to_time64_gmt(f[DateReconciled].c_str()));
         if (!f[Reconciled].empty()) xaccSplitSetReconcile(split, f[Reconciled].front());
-        xaccSplitSetAmount(split, row.amount);
-        xaccSplitSetValue(split, row.value);
+        xaccSplitSetAmount(split, is_void ? row.former_amount : row.amount);
+        xaccSplitSetValue(split, is_void ? row.former_value : row.value);
     }
     for (auto split : removed) xaccSplitDestroy(split);
-    if (read_only) xaccTransSetReadOnly(trans, read_only);
+    if (is_void)
+    {
+        xaccTransVoidAtTime(trans, first[VoidReason].c_str(), void_time);
+        xaccTransSetNotes(trans, first[Notes].c_str());
+        if (!first[ReadOnly].empty()) xaccTransSetReadOnly(trans, first[ReadOnly].c_str());
+    }
+    else if (read_only) xaccTransSetReadOnly(trans, read_only);
     xaccTransCommitEdit(trans);
     return nullptr;
 }
@@ -215,18 +267,18 @@ const char* replay_record(FILE* file, bool has_currency, QofBook* book)
 const char* gnc_replay_log(FILE* file, QofBook* book)
 {
     std::string line;
-    if (!read_line(file, line) || (line != GNC_TRANS_LOG_HEADER && line != GNC_TRANS_LOG_LEGACY_HEADER))
+    if (!read_line(file, line) || !journal_columns(line))
         return _("The log file is empty or its header is not recognized.");
 
-    bool has_currency = line == GNC_TRANS_LOG_HEADER;
+    auto columns = journal_columns(line);
     while (read_line(file, line))
     {
         // Reopening the journal may append another header.
-        if (line == GNC_TRANS_LOG_HEADER || line == GNC_TRANS_LOG_LEGACY_HEADER)
-            has_currency = line == GNC_TRANS_LOG_HEADER;
+        if (auto next = journal_columns(line))
+            columns = next;
         else if (line == "===== START")
         {
-            if (auto error = replay_record(file, has_currency, book))
+            if (auto error = replay_record(file, columns, book))
                 return error;
         }
     }

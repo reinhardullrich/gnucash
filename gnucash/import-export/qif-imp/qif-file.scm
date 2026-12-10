@@ -55,7 +55,7 @@
 (define qif-bad-numeric-rexp
   (make-regexp "^\\.\\.\\."))
 
-(define (not-bad-numeric-string? input)
+(define (complete-amount-string? input)
   (not (regexp-exec qif-bad-numeric-rexp input)))
 
 
@@ -136,11 +136,14 @@
 	      (unread-char c1)
 	      #f))))
 
-      (define (qif-split-set-amount split value override?)
-        (when (and split
-                   (not-bad-numeric-string? value)
-                   (or override? (not (qif-split:amount split))))
-          (qif-split:set-amount! split value)))
+      (define (set-total! value override?)
+        (let* ((split (or default-split (qif-xtn:default-split current-xtn)))
+               (old (qif-split:amount split)))
+          ;; Keep a truncated field for validation until a complete T or U replaces it.
+          (when (or (not old)
+                    (and (complete-amount-string? value)
+                         (or override? (not (complete-amount-string? old)))))
+            (qif-split:set-amount! split value))))
 
       (qif-file:set-path! self path)
       (if (not (access? path R_OK))
@@ -267,13 +270,13 @@
 
                            ;; T : total amount
                            ((#\T)
-                            (qif-split-set-amount default-split value #f))
+                            (set-total! value #f))
 
                            ;; U : total amount (handle larger amount
                            ;; than T; present in Quicken 2005
                            ;; exports). See bug 798085
                            ((#\U)
-                            (qif-split-set-amount default-split value #t))
+                            (set-total! value #t))
 
                            ;; P : payee
                            ((#\P)
@@ -353,8 +356,7 @@
 
                            ;; $ : split amount (if there are splits)
                            ((#\$)
-                            (if (and current-split
-                                     (not-bad-numeric-string? value))
+                            (when current-split
                                 (qif-split:set-amount! current-split value)))
 
                            ((#\%)

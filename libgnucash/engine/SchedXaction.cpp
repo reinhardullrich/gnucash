@@ -1098,9 +1098,12 @@ _temporal_state_data_cmp( gconstpointer a, gconstpointer b )
 void
 gnc_sx_add_defer_instance( SchedXaction *sx, void *deferStateData )
 {
+    gnc_sx_begin_edit(sx);
     sx->deferredList = g_list_insert_sorted( sx->deferredList,
                        deferStateData,
                        _temporal_state_data_cmp );
+    qof_instance_set_dirty(&sx->inst);
+    gnc_sx_commit_edit(sx);
 }
 
 /**
@@ -1120,8 +1123,11 @@ gnc_sx_remove_defer_instance( SchedXaction *sx, void *deferStateData )
         return;
     }
 
+    gnc_sx_begin_edit(sx);
     g_free (found_by_value->data);
     sx->deferredList = g_list_delete_link(sx->deferredList, found_by_value);
+    qof_instance_set_dirty(&sx->inst);
+    gnc_sx_commit_edit(sx);
 }
 
 /**

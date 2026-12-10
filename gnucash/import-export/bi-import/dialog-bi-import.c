@@ -101,7 +101,7 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
 {
     // some statistics
     bi_import_stats stats_fallback;
-    FILE *f;
+    g_autoptr(GIOChannel) input = g_io_channel_new_file(filename, "r", NULL);
 
     // regexp
     char *line = NULL;
@@ -114,8 +114,7 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
     // model
     GtkTreeIter iter;
 
-    f = g_fopen (filename, "rt");
-    if (!f)
+    if (!input)
     {
         //gnc_error_dialog (NULL, _("File %s cannot be opened."), filename );
         return RESULT_OPEN_FAILED;
@@ -148,7 +147,6 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
         g_free (errmsg);
         errmsg = 0;
 
-        fclose (f);
         return RESULT_ERROR_IN_REGEXP;
     }
 
@@ -156,20 +154,21 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
     stats->n_imported = 0;
     stats->n_ignored = 0;
     stats->ignored_lines = g_string_new (NULL);
-#define buffer_size 1000
-    line = g_malloc0 (buffer_size);
-    while (!feof (f)
-            && ((max_rows == 0)
-                || (stats->n_imported + stats->n_ignored < max_rows)))
+    g_io_channel_set_encoding(input, NULL, NULL);
+    g_io_channel_set_line_term(input, "\n", 1);
+    gsize length;
+    GIOStatus status = G_IO_STATUS_NORMAL;
+    while ((max_rows == 0 || stats->n_imported + stats->n_ignored < max_rows) &&
+           (status = g_io_channel_read_line(input, &line, &length, NULL, NULL)) == G_IO_STATUS_NORMAL)
     {
-        int l;
-        // read one line
-        if (!fgets (line, buffer_size, f))
-            break;			// eof
-        // now strip the '\n' from the end of the line
-        l = strlen (line);
-        if ((l > 0) && (line[l - 1] == '\n'))
-            line[l - 1] = 0;
+        if (memchr(line, '\0', length))
+        {
+            g_free(line);
+            status = G_IO_STATUS_ERROR;
+            break;
+        }
+        while (length && (line[length-1] == '\n' || line[length-1] == '\r'))
+            line[--length] = '\0';
 
         // if the line doesn't conform to UTF-8, try a default charcter set
         // conversion based on locale
@@ -177,6 +176,13 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
             line_utf8 = line;
         else
             line_utf8 = g_locale_to_utf8 (line, -1, NULL, NULL, NULL);
+
+        if (!line_utf8)
+        {
+            g_free(line);
+            status = G_IO_STATUS_ERROR;
+            break;
+        }
 
         // Remove the potential XML-prohibited codepoints from the UTF-8 compliant string
         gnc_utf8_strip_invalid(line_utf8);
@@ -226,13 +232,17 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
         g_match_info_free (match_info);
         if (line_utf8 != line)
             g_free (line_utf8);
+        g_free (line);
     }
-    g_free (line);
-    line = 0;
 
     g_regex_unref (regexpat);
     regexpat = 0;
-    fclose (f);
+    if (status != G_IO_STATUS_NORMAL && status != G_IO_STATUS_EOF)
+    {
+        gtk_list_store_clear(store);
+        g_string_free(stats->ignored_lines, TRUE);
+        return RESULT_READ_FAILED;
+    }
 
     if (stats == &stats_fallback)
         // stats are not requested -> free the string
@@ -466,15 +476,25 @@ gnc_bi_import_fix_bis (GtkListStore * store, guint * n_rows_fixed, guint * n_row
 
         // Validate and fix item data for each row.
 
+        g_autofree gchar *taxable = NULL;
+        g_autofree gchar *tax_table = NULL;
         // Get item data.
         gtk_tree_model_get (GTK_TREE_MODEL (store), &iter,
                             DATE, &date,
                             ACCOUNT, &account,
                             QUANTITY, &quantity,
                             PRICE, &price,
+                            TAXABLE, &taxable, TAX_TABLE, &tax_table,
                             DISCOUNT, &discount, -1);
 
 
+        if (tax_table && *tax_table && taxable && text2bool(taxable) &&
+            !gncTaxTableLookupByName(gnc_get_current_book(), tax_table))
+        {
+            ignore_invoice = TRUE;
+            g_string_append_printf(info, _("Row %d, invoice %s/%u: unknown tax table ‘%s’.\n"),
+                                   row, running_id->str, invoice_line, tax_table);
+        }
         if (!parse_entry_field (store, &iter, PRICE, price))
         {
             ignore_invoice = TRUE;
@@ -762,7 +782,7 @@ gnc_bi_import_create_bis (GtkListStore * store, QofBook * book,
                     gtk_widget_destroy (dialog);
                 }
 
-                if (update == NO)
+                if (update != YES)
                 {
                     // If the user does not want to update existing invoices, ignore all rows of the invoice.
                     g_string_append_printf (info,_("Invoice %s not updated because it already exists.\n"),id);

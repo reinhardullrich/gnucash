@@ -53,7 +53,8 @@ extern "C" {
 #define GNC_TRANS_LOG_LEGACY_HEADER "mod\ttrans_guid\tsplit_guid\ttime_now\t" \
     "date_entered\tdate_posted\tacc_guid\tacc_name\tnum\tdescription\t" \
     "notes\tmemo\taction\treconciled\tamount\tvalue\tdate_reconciled"
-#define GNC_TRANS_LOG_HEADER GNC_TRANS_LOG_LEGACY_HEADER "\tcurrency"
+#define GNC_TRANS_LOG_CURRENCY_HEADER GNC_TRANS_LOG_LEGACY_HEADER "\tcurrency"
+#define GNC_TRANS_LOG_HEADER GNC_TRANS_LOG_CURRENCY_HEADER "\tvoid_time\tvoid_reason\tformer_notes\tread_only\tformer_amount\tformer_value"
 
 void    xaccOpenLog (void);
 void    xaccCloseLog (void);
@@ -86,6 +87,7 @@ void    xaccLogDisable (void);
  *    base name.
  */
 void    xaccLogSetBaseName (const char *);
+const char *xaccLogGetBaseName (void);
 
 /** Test a filename to see if it is the name of the current logfile */
 gboolean xaccFileIsCurrentLog (const gchar *name);

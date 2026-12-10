@@ -85,6 +85,50 @@ GncSqlSchedXactionBackend::GncSqlSchedXactionBackend() :
     GncSqlObjectBackend(TABLE_VERSION, GNC_ID_SCHEDXACTION,
                         SCHEDXACTION_TABLE, col_table) {}
 
+static constexpr auto deferred_table = "sx_deferred_instances";
+static const EntryVec deferred_columns
+({
+    gnc_sql_make_table_entry<CT_INT>("id", 0, COL_PKEY | COL_NNUL | COL_AUTOINC),
+    gnc_sql_make_table_entry<CT_GUID>("sx_guid", 0, COL_NNUL),
+    gnc_sql_make_table_entry<CT_INT>("last_julian", 0, COL_NNUL),
+    gnc_sql_make_table_entry<CT_INT>("remaining", 0, COL_NNUL),
+    gnc_sql_make_table_entry<CT_INT>("instance_count", 0, COL_NNUL),
+});
+
+void
+GncSqlSchedXactionBackend::create_tables(GncSqlBackend* be)
+{
+    GncSqlObjectBackend::create_tables(be);
+    if (!be->get_table_version(deferred_table))
+        be->create_table(deferred_table, 1, deferred_columns);
+}
+
+static bool
+save_deferred(GncSqlBackend* be, SchedXaction* sx, E_DB_OPERATION op)
+{
+    char guid[GUID_ENCODING_LENGTH + 1];
+    guid_to_string_buff(qof_instance_get_guid(&sx->inst), guid);
+    auto execute = [be](const std::string& sql) {
+        auto stmt = be->create_statement_from_sql(sql);
+        return stmt && be->execute_nonselect_statement(stmt) >= 0;
+    };
+    if (op != OP_DB_INSERT &&
+        !execute(std::string("DELETE FROM ") + deferred_table + " WHERE sx_guid='" + guid + "'"))
+        return false;
+    if (op == OP_DB_DELETE) return true;
+    for (auto node = sx->deferredList; node; node = node->next)
+    {
+        auto state = static_cast<SXTmpStateData*>(node->data);
+        auto day = g_date_valid(&state->last_date) ? g_date_get_julian(&state->last_date) : 0;
+        if (!execute(std::string("INSERT INTO ") + deferred_table +
+                     " (sx_guid,last_julian,remaining,instance_count) VALUES ('" +
+                     guid + "'," + std::to_string(day) + "," + std::to_string(state->num_occur_rem) +
+                     "," + std::to_string(state->num_inst) + ")"))
+            return false;
+    }
+    return true;
+}
+
 /* ================================================================= */
 static  SchedXaction*
 load_single_sx (GncSqlBackend* sql_be, GncSqlRow& row)
@@ -141,6 +185,39 @@ GncSqlSchedXactionBackend::load_all (GncSqlBackend* sql_be)
     sql += pkey + " FROM " SCHEDXACTION_TABLE;
     gnc_sql_slots_load_for_sql_subquery (sql_be, sql,
 					 (BookLookupFn)gnc_sx_lookup);
+
+    // Older, read-only books can lack the deferred-instance table.
+    if (!sql_be->get_table_version(deferred_table)) return;
+    auto deferred_stmt = sql_be->create_statement_from_sql(
+        std::string("SELECT * FROM ") + deferred_table + " ORDER BY id");
+    if (!deferred_stmt) return;
+    auto deferred = sql_be->execute_select_statement(deferred_stmt);
+    if (!deferred) return;
+    GDate last_supported_day{};
+    g_date_set_dmy(&last_supported_day, 31, G_DATE_DECEMBER, G_MAXUINT16);
+    const auto max_day = g_date_get_julian(&last_supported_day);
+    for (auto row : *deferred)
+    {
+        auto guid_text = row.get_string_at_col("sx_guid");
+        auto day = row.get_int_at_col("last_julian");
+        auto remaining = row.get_int_at_col("remaining");
+        auto count = row.get_int_at_col("instance_count");
+        GncGUID guid;
+        SchedXaction* sx;
+        if (!guid_text || !string_to_guid(guid_text->c_str(), &guid) ||
+            !(sx = gnc_sx_lookup(&guid, sql_be->book())) || !day || !remaining || !count ||
+            *day < 0 || *day > max_day || *remaining < G_MININT || *remaining > G_MAXINT ||
+            *count < G_MININT || *count > G_MAXINT)
+        {
+            sql_be->set_error(ERR_BACKEND_DATA_CORRUPT);
+            return;
+        }
+        auto state = g_new0(SXTmpStateData, 1);
+        if (*day) g_date_set_julian(&state->last_date, *day);
+        state->num_occur_rem = *remaining;
+        state->num_inst = *count;
+        sx->deferredList = g_list_append(sx->deferredList, state);
+    }
 }
 
 
@@ -185,6 +262,7 @@ GncSqlSchedXactionBackend::commit (GncSqlBackend* sql_be, QofInstance* inst)
         gnc_sql_recurrence_delete (sql_be, guid);
     }
 
+    if (is_ok) is_ok = save_deferred(sql_be, pSx, op);
     if (is_ok)
     {
         // Now, commit any slots

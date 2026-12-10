@@ -27,10 +27,10 @@ TEST(LogReplay, CompleteCurrencyAndSplitSnapshot)
     };
     auto debit = row("00000000000000000000000000000002", euros, "", "90/1", "100/1");
     auto credit = row("00000000000000000000000000000003", dollars, "", "-100/1", "-100/1");
-    auto replay = [&](const std::string& body) {
+    auto replay = [&](const std::string& body, const char* header = GNC_TRANS_LOG_CURRENCY_HEADER) {
         auto file = tmpfile();
         if (!file) return false;
-        fputs(GNC_TRANS_LOG_HEADER "\n===== START\n", file);
+        fprintf(file, "%s\n===== START\n", header);
         fputs(body.c_str(), file);
         rewind(file);
         bool success = !gnc_replay_log(file, book);
@@ -58,5 +58,22 @@ TEST(LogReplay, CompleteCurrencyAndSplitSnapshot)
     EXPECT_EQ(2, xaccTransCountSplits(txn));
     EXPECT_STREQ("", xaccSplitGetMemo(split));
     EXPECT_FALSE(xaccTransGetNotes(txn) && *xaccTransGetNotes(txn));
+    auto void_row = [&](const char* id, Account* acct, const char* amount, const char* value) {
+        auto line = row(id, acct, "literal%2509%09memo", "0/1", "0/1");
+        line.replace(line.find("\tn\t"), 3, "\tv\t");
+        line.pop_back();
+        return line + "\t1685620800\tduplicate%0Aentry\told%0Anotes\tVoided\t" +
+            amount + "\t" + value + "\n";
+    };
+    auto void_debit = void_row("00000000000000000000000000000002", euros, "90/1", "100/1");
+    auto void_credit = void_row("00000000000000000000000000000003", dollars, "-100/1", "-100/1");
+    ASSERT_TRUE(replay(void_debit + void_credit + "===== END\n", GNC_TRANS_LOG_HEADER));
+    EXPECT_EQ(1685620800, xaccTransGetVoidTime(txn));
+    EXPECT_STREQ("duplicate\nentry", xaccTransGetVoidReason(txn));
+    EXPECT_STREQ("literal%09\tmemo", xaccSplitGetMemo(split));
+    xaccTransUnvoid(txn);
+    EXPECT_STREQ("old\nnotes", xaccTransGetNotes(txn));
+    EXPECT_TRUE(gnc_numeric_equal(xaccSplitGetValue(split), gnc_numeric_create(100, 1)));
+    EXPECT_TRUE(gnc_numeric_equal(xaccSplitGetAmount(split), gnc_numeric_create(90, 1)));
     qof_book_destroy(book);
 }

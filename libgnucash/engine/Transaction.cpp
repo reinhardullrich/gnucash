@@ -2505,6 +2505,18 @@ gnc_book_count_transactions(QofBook *book)
 void
 xaccTransVoid(Transaction *trans, const char *reason)
 {
+    xaccTransVoidAtTime(trans, reason, gnc_time(nullptr));
+}
+
+const char*
+xaccTransGetVoidFormerNotes(const Transaction* trans)
+{
+    return get_kvp_string_path(trans, {void_former_notes_str});
+}
+
+void
+xaccTransVoidAtTime(Transaction* trans, const char* reason, time64 when)
+{
     g_return_if_fail(trans && reason);
 
     /* Prevent voiding transactions that are already marked
@@ -2518,7 +2530,7 @@ xaccTransVoid(Transaction *trans, const char *reason)
     xaccTransBeginEdit(trans);
 
     char iso8601_str[ISO_DATELENGTH + 1] = "";
-    gnc_time64_to_iso8601_buff (gnc_time(nullptr), iso8601_str);
+    gnc_time64_to_iso8601_buff (when, iso8601_str);
 
     if (auto s = get_kvp_string_path (trans, {trans_notes_str}))
         set_kvp_string_path (trans, {void_former_notes_str}, s);

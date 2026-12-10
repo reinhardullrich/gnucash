@@ -36,6 +36,7 @@ class GncSqlSchedXactionBackend : public GncSqlObjectBackend
 {
 public:
     GncSqlSchedXactionBackend();
+    void create_tables(GncSqlBackend*) override;
     void load_all(GncSqlBackend*) override;
     bool commit (GncSqlBackend* sql_be, QofInstance* inst) override;
 };

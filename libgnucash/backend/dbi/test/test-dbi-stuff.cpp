@@ -141,6 +141,18 @@ compare_single_sx (QofInstance* inst, gpointer user_data)
 
     g_assert_true (sx_2 != NULL);
     g_assert_cmpstr (sx_1->name, == , sx_2->name);
+    auto expected = sx_1->deferredList;
+    auto actual = sx_2->deferredList;
+    g_assert_cmpuint(g_list_length(expected), ==, g_list_length(actual));
+    for (; expected; expected = expected->next, actual = actual->next)
+    {
+        auto a = static_cast<SXTmpStateData*>(expected->data);
+        auto b = static_cast<SXTmpStateData*>(actual->data);
+        g_assert_cmpint(g_date_valid(&a->last_date), ==, g_date_valid(&b->last_date));
+        TEST_GDATES_EQUAL(&a->last_date, &b->last_date);
+        g_assert_cmpint(a->num_inst, ==, b->num_inst);
+        g_assert_cmpint(a->num_occur_rem, ==, b->num_occur_rem);
+    }
     compare_recurrences (sx_2->schedule, sx_1->schedule);
     TEST_GDATES_EQUAL (&sx_2->last_date, &sx_1->last_date);
     TEST_GDATES_EQUAL (&sx_2->start_date, &sx_1->start_date);
