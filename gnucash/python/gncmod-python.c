@@ -27,9 +27,13 @@
 
 #include <Python.h>
 #include <config.h>
+#include <errno.h>
 #include <gmodule.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
 
+#include "gnc-filepath-utils.h"
+#include "gnc-hooks.h"
 #include "gnc-module.h"
 #include "gnc-module-api.h"
 #include "gnc-path.h"
@@ -62,9 +66,51 @@ libgncmod_python_gnc_module_description(void)
 #pragma GCC diagnostic warning "-Wdeprecated-declarations"
 #endif
 
+static void
+run_user_config(G_GNUC_UNUSED gpointer hook_data, G_GNUC_UNUSED gpointer user_data)
+{
+    gchar *filename = gnc_build_userconfig_path("config-user.py");
+    GStatBuf statbuf;
+    if (g_stat(filename, &statbuf) != 0)
+    {
+        if (errno != ENOENT)
+            g_warning("Cannot access %s: %s", filename, g_strerror(errno));
+    }
+    else if (!S_ISREG(statbuf.st_mode))
+        g_warning("Cannot run %s: expected a regular file", filename);
+    else
+    {
+        PyObject *runpy = PyImport_ImportModule("runpy");
+        PyObject *result = runpy ? PyObject_CallMethod(runpy, "run_path", "sOs",
+                                                       filename, Py_None, "__main__") : NULL;
+        if (!result)
+        {
+            /* PyErr_Print would exit the application for SystemExit. */
+            PyObject *type, *value, *traceback;
+            PyErr_Fetch(&type, &value, &traceback);
+            PyErr_NormalizeException(&type, &value, &traceback);
+            PyObject *message = value ? PyObject_Str(value) : NULL;
+            const char *detail = message ? PyUnicode_AsUTF8(message) : NULL;
+            g_warning("Error running %s: %s: %s", filename,
+                      ((PyTypeObject*)type)->tp_name, detail ? detail : "");
+            PyErr_Clear();
+            PyErr_Display(type, value, traceback);
+            Py_XDECREF(message);
+            Py_XDECREF(traceback);
+            Py_XDECREF(value);
+            Py_DECREF(type);
+        }
+        Py_XDECREF(result);
+        Py_XDECREF(runpy);
+    }
+    g_free(filename);
+}
+
 int
 libgncmod_python_gnc_module_init(int refcount)
 {
+    if (refcount > 0)
+        return TRUE;
 #ifdef __WIN32
     wchar_t* argv = NULL;
 #else
@@ -103,12 +149,16 @@ libgncmod_python_gnc_module_init(int refcount)
     g_free(pkgdatadir);
     PyConfig_Clear(&config);
 
+    gnc_hook_add_dangler(HOOK_UI_POST_STARTUP, run_user_config, NULL, NULL);
     return TRUE;
 }
 
 int
 libgncmod_python_gnc_module_end(int refcount)
 {
+    if (refcount > 0)
+        return TRUE;
+    gnc_hook_remove_dangler(HOOK_UI_POST_STARTUP, run_user_config);
     Py_Finalize();
     return TRUE;
 }

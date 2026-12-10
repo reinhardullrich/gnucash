@@ -40,6 +40,14 @@ Show installation and configuration paths.
 .IP --nofile
 Do not load the last file opened
 .SH FILES
+.I ~/.config/gnucash/config-user.py
+.RS
+Optional Python startup script for a GUI built with Python support.
+GnuCash looks for it alongside config-user.scm in the user configuration
+directory (shown by --paths). It runs once as __main__ after the main window is shown,
+so it can install toolbar buttons and connect their click handlers.
+A missing script is ignored. Script errors are reported in the GnuCash log.
+.RE
 .I ~/.gnucash/config.auto
 .RS
 Automatically generated per-user configuration file.  DO NOT EDIT

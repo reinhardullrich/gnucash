@@ -73,11 +73,20 @@ if(UNIX AND NOT APPLE)
   set_tests_properties(test-close-report-tab test-close-register-tab PROPERTIES ENVIRONMENT "${GUILE_ENV}"
     SKIP_RETURN_CODE 77 TIMEOUT 75)
   add_dependencies(testbuild gnucash)
+  if(WITH_PYTHON)
+    add_test(NAME test-python-startup COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test-python-startup.py $<TARGET_FILE:gnucash>
+      ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash)
+    set_tests_properties(test-python-startup PROPERTIES ENVIRONMENT "${GUILE_ENV}"
+      SKIP_RETURN_CODE 77 TIMEOUT 200)
+    add_dependencies(testbuild gncmod-python)
+  endif()
 endif()
 
 set_dist_list(test_gnome_DIST
   CMakeLists.txt
   test-close-tab.py
+  test-python-startup.py
   test-close-report-tab.scm
   test-close-register-tab.scm
   test-invoice-report-builtin-default.cpp
