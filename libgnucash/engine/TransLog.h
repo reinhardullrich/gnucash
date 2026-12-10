@@ -54,7 +54,8 @@ extern "C" {
     "date_entered\tdate_posted\tacc_guid\tacc_name\tnum\tdescription\t" \
     "notes\tmemo\taction\treconciled\tamount\tvalue\tdate_reconciled"
 #define GNC_TRANS_LOG_CURRENCY_HEADER GNC_TRANS_LOG_LEGACY_HEADER "\tcurrency"
-#define GNC_TRANS_LOG_HEADER GNC_TRANS_LOG_CURRENCY_HEADER "\tvoid_time\tvoid_reason\tformer_notes\tread_only\tformer_amount\tformer_value"
+#define GNC_TRANS_LOG_VOID_HEADER GNC_TRANS_LOG_CURRENCY_HEADER "\tvoid_time\tvoid_reason\tformer_notes\tread_only\tformer_amount\tformer_value"
+#define GNC_TRANS_LOG_HEADER GNC_TRANS_LOG_VOID_HEADER "\tdoc_link\tinvoice_lot"
 
 void    xaccOpenLog (void);
 void    xaccCloseLog (void);

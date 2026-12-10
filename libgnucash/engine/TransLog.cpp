@@ -35,6 +35,8 @@
 #include "Transaction.h"
 #include "TransactionP.hpp"
 #include "TransLog.h"
+#include "gncInvoice.h"
+#include "gnc-lot.h"
 #include "qof.h"
 #ifdef _MSC_VER
 # define g_fopen fopen
@@ -309,7 +311,11 @@ xaccTransWriteLog (Transaction *trans, char flag)
         }
         else
             trans_log_stream << "\t\t\t\t\t";
-        trans_log_stream << '\n';
+        auto lot = xaccSplitGetLot(split);
+        char lot_guid[GUID_ENCODING_LENGTH + 1]{};
+        if (lot && gncInvoiceGetInvoiceFromLot(lot))
+            guid_to_string_buff(gnc_lot_get_guid(lot), lot_guid);
+        trans_log_stream << '\t' << log_text(xaccTransGetDocLink(trans)) << '\t' << lot_guid << '\n';
     }
 
     trans_log_stream << "===== END" << std::endl;

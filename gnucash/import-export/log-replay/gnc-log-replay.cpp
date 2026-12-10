@@ -39,6 +39,8 @@
 #include "Transaction.h"
 #include "TransactionP.hpp"
 #include "TransLog.h"
+#include "gncInvoice.h"
+#include "gnc-lot.h"
 #include "Scrub.h"
 #include "gnc-log-replay.h"
 #include "gnc-file.h"
@@ -60,7 +62,7 @@ enum Column
 {
     Action, TransGuid, SplitGuid, TimeNow, DateEntered, DatePosted, AccountGuid, AccountName,
     Number, Description, Notes, Memo, SplitAction, Reconciled, Amount, Value, DateReconciled,
-    Currency, VoidTime, VoidReason, FormerNotes, ReadOnly, FormerAmount, FormerValue
+    Currency, VoidTime, VoidReason, FormerNotes, ReadOnly, FormerAmount, FormerValue, DocLink, InvoiceLot
 };
 
 struct Row
@@ -68,6 +70,7 @@ struct Row
     std::vector<std::string> fields;
     GncGUID split_guid{};
     Account* account{};
+    GNCLot* invoice_lot{};
     gnc_numeric amount{}, value{}, former_amount{}, former_value{};
 };
 
@@ -90,7 +93,8 @@ bool read_line(FILE* file, std::string& line)
 
 static unsigned journal_columns(const std::string& header)
 {
-    if (header == GNC_TRANS_LOG_HEADER) return FormerValue + 1;
+    if (header == GNC_TRANS_LOG_HEADER) return InvoiceLot + 1;
+    if (header == GNC_TRANS_LOG_VOID_HEADER) return FormerValue + 1;
     if (header == GNC_TRANS_LOG_CURRENCY_HEADER) return Currency + 1;
     if (header == GNC_TRANS_LOG_LEGACY_HEADER) return Currency;
     return 0;
@@ -102,6 +106,7 @@ const char* replay_record(FILE* file, unsigned columns, QofBook* book)
 {
     const bool has_currency = columns > Currency;
     const bool has_void_fields = columns > VoidTime;
+    const bool has_links = columns > InvoiceLot;
     std::vector<Row> rows;
     std::string line;
     while (read_line(file, line) && line != "===== END")
@@ -112,8 +117,9 @@ const char* replay_record(FILE* file, unsigned columns, QofBook* book)
             return _("Unexpected number of fields in a transaction.");
         if (has_void_fields)
             for (auto col : {AccountName, Number, Description, Notes, Memo, SplitAction, Currency,
-                             VoidReason, FormerNotes, ReadOnly})
+                             VoidReason, FormerNotes, ReadOnly, DocLink})
             {
+                if (col >= columns) continue;
                 g_autofree char* text = g_uri_unescape_string(row.fields[col].c_str(), nullptr);
                 if (!text) return _("Invalid escaped text in the log.");
                 row.fields[col] = text;
@@ -170,6 +176,20 @@ const char* replay_record(FILE* file, unsigned columns, QofBook* book)
             !string_to_guid(f[AccountGuid].c_str(), &account_guid) ||
             !(row.account = xaccAccountLookup(&account_guid, book)))
             return _("Invalid split or missing account.");
+        if (has_links)
+        {
+            if (f[DocLink] != first[DocLink])
+                return _("Conflicting document links in the transaction.");
+            if (!f[InvoiceLot].empty())
+            {
+                GncGUID lot_guid;
+                if (!string_to_guid(f[InvoiceLot].c_str(), &lot_guid) ||
+                    !(row.invoice_lot = gnc_lot_lookup(&lot_guid, book)) ||
+                    !gncInvoiceGetInvoiceFromLot(row.invoice_lot) ||
+                    gnc_lot_get_account(row.invoice_lot) != row.account)
+                    return _("The invoice or bill for this split is missing or belongs to another account.");
+            }
+        }
         if (has_currency && f[Currency] != first[Currency])
             return _("Conflicting transaction currencies.");
         row.amount = gnc_numeric_from_string(f[Amount].c_str());
@@ -224,6 +244,7 @@ const char* replay_record(FILE* file, unsigned columns, QofBook* book)
         xaccTransSetDateEnteredSecs(trans, gnc_iso8601_to_time64_gmt(first[DateEntered].c_str()));
     if (!first[DatePosted].empty())
         xaccTransSetDatePostedSecs(trans, gnc_iso8601_to_time64_gmt(first[DatePosted].c_str()));
+    if (has_links) xaccTransSetDocLink(trans, first[DocLink].c_str());
     xaccTransSetNum(trans, first[Number].c_str());
     xaccTransSetDescription(trans, first[Description].c_str());
     xaccTransSetNotes(trans, first[is_void ? FormerNotes : Notes].c_str());
@@ -242,6 +263,13 @@ const char* replay_record(FILE* file, unsigned columns, QofBook* book)
         removed.erase(split);
         xaccSplitSetParent(split, trans);
         xaccSplitSetAccount(split, row.account);
+        if (has_links && xaccSplitGetLot(split) != row.invoice_lot)
+        {
+            if (row.invoice_lot)
+                gnc_lot_add_split(row.invoice_lot, split);
+            else if (auto old = xaccSplitGetLot(split); old && gncInvoiceGetInvoiceFromLot(old))
+                gnc_lot_remove_split(old, split);
+        }
         const auto& f = row.fields;
         xaccSplitSetMemo(split, f[Memo].c_str());
         xaccSplitSetAction(split, f[SplitAction].c_str());

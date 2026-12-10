@@ -67,7 +67,7 @@ TEST(LogReplay, CompleteCurrencyAndSplitSnapshot)
     };
     auto void_debit = void_row("00000000000000000000000000000002", euros, "90/1", "100/1");
     auto void_credit = void_row("00000000000000000000000000000003", dollars, "-100/1", "-100/1");
-    ASSERT_TRUE(replay(void_debit + void_credit + "===== END\n", GNC_TRANS_LOG_HEADER));
+    ASSERT_TRUE(replay(void_debit + void_credit + "===== END\n", GNC_TRANS_LOG_VOID_HEADER));
     EXPECT_EQ(1685620800, xaccTransGetVoidTime(txn));
     EXPECT_STREQ("duplicate\nentry", xaccTransGetVoidReason(txn));
     EXPECT_STREQ("literal%09\tmemo", xaccSplitGetMemo(split));
@@ -75,5 +75,19 @@ TEST(LogReplay, CompleteCurrencyAndSplitSnapshot)
     EXPECT_STREQ("old\nnotes", xaccTransGetNotes(txn));
     EXPECT_TRUE(gnc_numeric_equal(xaccSplitGetValue(split), gnc_numeric_create(100, 1)));
     EXPECT_TRUE(gnc_numeric_equal(xaccSplitGetAmount(split), gnc_numeric_create(90, 1)));
+    auto linked = [](std::string line, const char* link, const char* lot) {
+        line.pop_back();
+        return line + "\t\t\t\t\t\t\t" + link + "\t" + lot + "\n";
+    };
+    auto updated = linked(debit, "file:///new%2520receipt", "");
+    auto other = linked(credit, "file:///new%2520receipt", "");
+    ASSERT_TRUE(replay(updated + other + "===== END\n", GNC_TRANS_LOG_HEADER));
+    EXPECT_STREQ("file:///new%20receipt", xaccTransGetDocLink(txn));
+    EXPECT_FALSE(replay(linked(debit, "", "000000000000000000000000000000ff") +
+                        linked(credit, "", "") + "===== END\n", GNC_TRANS_LOG_HEADER));
+    EXPECT_STREQ("file:///new%20receipt", xaccTransGetDocLink(txn));
+    ASSERT_TRUE(replay(linked(debit, "", "") + linked(credit, "", "") + "===== END\n",
+                       GNC_TRANS_LOG_HEADER));
+    EXPECT_FALSE(xaccTransGetDocLink(txn) && *xaccTransGetDocLink(txn));
     qof_book_destroy(book);
 }
