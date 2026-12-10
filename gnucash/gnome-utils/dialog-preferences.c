@@ -1468,6 +1468,19 @@ gnc_preferences_dialog_create (GtkWindow *parent)
     g_slist_foreach (add_ins, gnc_preferences_build_page, dialog);
 
     /* Sort tabs alphabetically */
+    /* Keep all pages reachable on a short screen, including pages from add-ins. */
+    GtkWidget *content_box = gtk_widget_get_parent (notebook);
+    GtkWidget *scroll = gtk_scrolled_window_new (NULL, NULL);
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
+                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (scroll), TRUE);
+    g_object_ref (notebook);
+    gtk_container_remove (GTK_CONTAINER (content_box), notebook);
+    gtk_container_add (GTK_CONTAINER (scroll), notebook);
+    g_object_unref (notebook);
+    gtk_box_pack_start (GTK_BOX (content_box), scroll, TRUE, TRUE, 0);
+    gtk_widget_show (scroll);
+
     gnc_prefs_sort_pages (GTK_NOTEBOOK(notebook));
     gtk_notebook_set_current_page (GTK_NOTEBOOK(notebook), 0);
 
