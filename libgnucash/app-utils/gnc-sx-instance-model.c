@@ -68,7 +68,7 @@ static QofLogModule log_module = G_LOG_DOMAIN;
 typedef struct _SxTxnCreationData
 {
     GncSxInstance *instance;
-    GList **created_txn_guids;
+    GList *transactions;
     GList **creation_errors;
 } SxTxnCreationData;
 
@@ -512,9 +512,6 @@ _gnc_sx_gen_instances(gpointer *data, gpointer user_data)
             inst = gnc_sx_instance_new(instances, SX_INSTANCE_STATE_POSTPONED,
                                        &inst_date, postponed->data, seq_num);
             instlist = g_list_prepend (instlist, inst);
-            gnc_sx_destroy_temporal_state(temporal_state);
-            temporal_state = gnc_sx_clone_temporal_state(postponed->data);
-            gnc_sx_incr_temporal_state(sx, temporal_state);
         }
     }
 
@@ -1185,7 +1182,7 @@ split_apply_formulas (const Split *split, SxTxnCreationData* creation_data)
     gncn_error = gnc_numeric_check(final);
     if (gncn_error != GNC_ERROR_OK)
     {
-        gchar *err = N_("Error %d in SX [%s] final gnc_numeric value, using 0 instead.");
+        gchar *err = N_("Error %d calculating the split value in SX [%s].");
         REPORT_ERROR(creation_data->creation_errors, err,
                         gncn_error, xaccSchedXactionGetName(sx));
         final = gnc_numeric_zero();
@@ -1193,14 +1190,12 @@ split_apply_formulas (const Split *split, SxTxnCreationData* creation_data)
     return final;
 }
 
-static void
-split_apply_exchange_rate (Split *split, GHashTable *bindings,
-                           gnc_commodity *txn_cmdty,
-                           gnc_commodity *split_cmdty, gnc_numeric *final)
+static gnc_numeric
+split_converted_amount (GHashTable *bindings, gnc_commodity *txn_cmdty,
+                        gnc_commodity *split_cmdty, gnc_numeric value)
 {
     gchar *exchange_rate_var_name;
     GncSxVariable *exchange_rate_var;
-    gnc_numeric amt;
     gnc_numeric exchange_rate = gnc_numeric_create (1, 1);
 
     exchange_rate_var_name = var_name_from_commodities(split_cmdty, txn_cmdty);
@@ -1216,18 +1211,9 @@ split_apply_exchange_rate (Split *split, GHashTable *bindings,
     g_free (exchange_rate_var_name);
 
     if (!gnc_commodity_is_currency (split_cmdty))
-        amt = gnc_numeric_div(*final, exchange_rate,
-                              gnc_commodity_get_fraction (split_cmdty),
-                              GNC_HOW_RND_ROUND_HALF_UP);
-    else
-        amt = gnc_numeric_mul(*final, exchange_rate, 1000,
-                              GNC_HOW_RND_ROUND_HALF_UP);
-
-
-    DEBUG("amount is %s for memo split '%s'", gnc_num_dbg_to_string (amt),
-            xaccSplitGetMemo (split));
-    xaccSplitSetAmount(split, amt); /* marks split dirty */
-
+        return gnc_numeric_div (value, exchange_rate, gnc_commodity_get_fraction (split_cmdty),
+                                GNC_HOW_RND_ROUND_HALF_UP);
+    return gnc_numeric_mul (value, exchange_rate, 1000, GNC_HOW_RND_ROUND_HALF_UP);
 }
 /* If the template_txn was created from the SX Editor then it has the default
  * currency even if none of its splits do; if the template_txn was created from
@@ -1239,7 +1225,7 @@ split_apply_exchange_rate (Split *split, GHashTable *bindings,
  *
  * Since we're going through the split commodities anyway, check that they all
  * have usable values. If we find an error return NULL as a signal to
- * create_each_transaction_helper to bail out.
+ * the caller to skip creation.
  */
 
 static gnc_commodity*
@@ -1307,139 +1293,126 @@ get_transaction_currency(SxTxnCreationData *creation_data,
     return fallback_cmdty;
 }
 
-static gboolean
-create_each_transaction_helper(Transaction *template_txn, void *user_data)
+typedef struct
 {
-    Transaction *new_txn;
-    GList *txn_splits, *template_splits;
-    Split *copying_split;
-    SxTxnCreationData *creation_data = (SxTxnCreationData*)user_data;
-    SchedXaction *sx = creation_data->instance->parent->sx;
-    gnc_commodity *txn_cmdty = get_transaction_currency (creation_data,
-                                                         sx, template_txn);
+    Account *account;
+    gnc_numeric value;
+    gnc_numeric amount;
+    gboolean converted;
+} SxSplitValues;
 
-    /* No txn_cmdty means there was a defective split. Bail. */
-    if (txn_cmdty == NULL)
-         return FALSE;
+typedef struct
+{
+    Transaction *source;
+    gnc_commodity *currency;
+    GArray *splits;
+} SxTemplateValues;
 
-    /* FIXME: In general, this should [correctly] deal with errors such
-       as not finding the appropriate Accounts and not being able to
-       parse the formula|credit/debit strings. */
+/* Evaluate the whole occurrence before cloning anything into the book. */
+static gboolean
+prepare_template_transaction (Transaction *source, gpointer user_data)
+{
+    SxTxnCreationData *data = user_data;
+    SchedXaction *sx = data->instance->parent->sx;
+    gnc_commodity *currency = get_transaction_currency (data, sx, source);
+    GList *splits = xaccTransGetSplitList (source);
+    if (!currency || !splits)
+    {
+        if (!*data->creation_errors)
+            REPORT_ERROR (data->creation_errors, N_("Missing splits or currency in SX [%s]."),
+                          xaccSchedXactionGetName (sx));
+        return TRUE;
+    }
 
-    new_txn = xaccTransCloneNoKvp(template_txn);
-    xaccTransBeginEdit(new_txn);
+    SxTemplateValues *values = g_new (SxTemplateValues, 1);
+    values->source = source;
+    values->currency = currency;
+    values->splits = g_array_new (FALSE, FALSE, sizeof (SxSplitValues));
+    data->transactions = g_list_prepend (data->transactions, values);
+    for (GList *node = splits; node; node = node->next)
+    {
+        Split *split = node->data;
+        SxSplitValues entry = {0};
+        if (!_get_template_split_account (sx, split, &entry.account, data->creation_errors))
+            return TRUE;
+        entry.value = split_apply_formulas (split, data);
+        if (*data->creation_errors)
+            return TRUE;
+        gnc_commodity *commodity = xaccAccountGetCommodity (entry.account);
+        entry.converted = !gnc_commodity_equal (commodity, currency);
+        if (entry.converted)
+        {
+            entry.amount = split_converted_amount (data->instance->variable_bindings,
+                                                   currency, commodity, entry.value);
+            if (gnc_numeric_check (entry.amount))
+            {
+                REPORT_ERROR (data->creation_errors, N_("Invalid exchange rate in SX [%s]."),
+                              xaccSchedXactionGetName (sx));
+                return TRUE;
+            }
+        }
+        g_array_append_val (values->splits, entry);
+    }
+    return FALSE;
+}
 
-    DEBUG("creating template txn desc [%s] for sx [%s]",
-            xaccTransGetDescription(new_txn),
-            xaccSchedXactionGetName(sx));
-
+static Transaction*
+create_template_transaction (GncSxInstance *instance, SxTemplateValues *values)
+{
+    Transaction *template_txn = values->source;
+    Transaction *new_txn = xaccTransCloneNoKvp (template_txn);
+    xaccTransBeginEdit (new_txn);
 
     /* Bug#500427: copy the notes, if any */
     if (xaccTransGetNotes(template_txn) != NULL)
         xaccTransSetNotes (new_txn, xaccTransGetNotes (template_txn));
 
     xaccTransSetDate(new_txn,
-                     g_date_get_day(&creation_data->instance->date),
-                     g_date_get_month(&creation_data->instance->date),
-                     g_date_get_year(&creation_data->instance->date));
-
+                     g_date_get_day(&instance->date),
+                     g_date_get_month(&instance->date),
+                     g_date_get_year(&instance->date));
     xaccTransSetDateEnteredSecs(new_txn, gnc_time(NULL));
-    template_splits = xaccTransGetSplitList(template_txn);
-    txn_splits = xaccTransGetSplitList(new_txn);
-    if ((template_splits == NULL) || (txn_splits == NULL))
+    xaccTransSetCurrency(new_txn, values->currency);
+
+    guint i = 0;
+    for (GList *node = xaccTransGetSplitList (new_txn); node && i < values->splits->len;
+         node = node->next, ++i)
     {
-        g_critical("transaction w/o splits for sx [%s]",
-                   xaccSchedXactionGetName(sx));
-        xaccTransDestroy(new_txn);
-        xaccTransCommitEdit(new_txn);
-        return FALSE;
+        Split *split = node->data;
+        SxSplitValues *entry = &g_array_index (values->splits, SxSplitValues, i);
+        xaccSplitSetAccount (split, entry->account);
+        xaccSplitSetValue (split, entry->value);
+        if (entry->converted)
+            xaccSplitSetAmount (split, entry->amount);
+        xaccSplitScrub (split);
     }
-
-    if (txn_cmdty == NULL)
-    {
-        xaccTransDestroy(new_txn);
-        xaccTransCommitEdit(new_txn);
-        return FALSE;
-    }
-    xaccTransSetCurrency(new_txn, txn_cmdty);
-
-    for (;
-         txn_splits && template_splits;
-         txn_splits = txn_splits->next, template_splits = template_splits->next)
-    {
-        const Split *template_split;
-        Account *split_acct;
-        gnc_commodity *split_cmdty = NULL;
-
-        /* FIXME: Ick.  This assumes that the split lists will be ordered
-           identically. :( They are, but we'd rather not have to count on
-           it. --jsled */
-        template_split = (Split*)template_splits->data;
-        copying_split = (Split*)txn_splits->data;
-
-        _get_template_split_account(sx, template_split, &split_acct,
-                                    creation_data->creation_errors);
-
-        split_cmdty = xaccAccountGetCommodity(split_acct);
-        xaccSplitSetAccount(copying_split, split_acct);
-
-        {
-            gnc_numeric final = split_apply_formulas(template_split,
-                                                     creation_data);
-            xaccSplitSetValue(copying_split, final);
-            DEBUG("value is %s for memo split '%s'",
-                    gnc_num_dbg_to_string (final),
-                    xaccSplitGetMemo (copying_split));
-            if (! gnc_commodity_equal(split_cmdty, txn_cmdty))
-            {
-                split_apply_exchange_rate(copying_split,
-                                          creation_data->instance->variable_bindings,
-                                          txn_cmdty, split_cmdty, &final);
-            }
-
-            xaccSplitScrub(copying_split);
-        }
-    }
-
-
-    {
-	qof_instance_set (QOF_INSTANCE (new_txn),
-			  "from-sched-xaction",
-			  xaccSchedXactionGetGUID(creation_data->instance->parent->sx),
-			  NULL);
-    }
-
-    xaccTransCommitEdit(new_txn);
-
-    if (creation_data->created_txn_guids != NULL)
-    {
-        *creation_data->created_txn_guids
-            = g_list_append(*(creation_data->created_txn_guids),
-                            (gpointer)xaccTransGetGUID(new_txn));
-    }
-
-    return FALSE;
+    qof_instance_set (QOF_INSTANCE (new_txn), "from-sched-xaction",
+                      xaccSchedXactionGetGUID (instance->parent->sx), NULL);
+    xaccTransCommitEdit (new_txn);
+    return new_txn;
 }
 
 static void
 create_transactions_for_instance(GncSxInstance *instance, GList **created_txn_guids, GList **creation_errors)
 {
-    SxTxnCreationData creation_data;
-    Account *sx_template_account;
-
-    sx_template_account = gnc_sx_get_template_transaction_account(instance->parent->sx);
-
-    creation_data.instance = instance;
-    creation_data.created_txn_guids = created_txn_guids;
-    creation_data.creation_errors = creation_errors;
-    /* Don't update the GUI for every transaction, it can really slow things
-     * down.
-     */
-    qof_event_suspend();
-    xaccAccountForEachTransaction(sx_template_account,
-                                  create_each_transaction_helper,
-                                  &creation_data);
-    qof_event_resume();
+    SxTxnCreationData data = {instance, NULL, creation_errors};
+    Account *account = gnc_sx_get_template_transaction_account (instance->parent->sx);
+    xaccAccountForEachTransaction (account, prepare_template_transaction, &data);
+    data.transactions = g_list_reverse (data.transactions);
+    qof_event_suspend ();
+    for (GList *node = data.transactions; node; node = node->next)
+    {
+        SxTemplateValues *values = node->data;
+        if (!*creation_errors)
+        {
+            Transaction *txn = create_template_transaction (instance, values);
+            if (created_txn_guids)
+                *created_txn_guids = g_list_append (*created_txn_guids, (gpointer)xaccTransGetGUID (txn));
+        }
+        g_array_unref (values->splits);
+    }
+    g_list_free_full (data.transactions, g_free);
+    qof_event_resume ();
 }
 
 void
@@ -1491,53 +1464,25 @@ gnc_sx_instance_model_effect_change(GncSxInstanceModel *model,
                 continue;
             }
 
-            if (inst->orig_state == SX_INSTANCE_STATE_POSTPONED
-                && inst->state != SX_INSTANCE_STATE_POSTPONED)
-            {
-                // remove from postponed list
-                g_assert(inst->temporal_state != NULL);
-                gnc_sx_remove_defer_instance(inst->parent->sx,
-                                             inst->temporal_state);
-            }
-
             switch (inst->state)
             {
                 case SX_INSTANCE_STATE_CREATED:
-                    // nop: we've already processed this.
-                    break;
+                case SX_INSTANCE_STATE_REMINDER:
+                    continue;
                 case SX_INSTANCE_STATE_IGNORED:
-                    increment_sx_state(inst, &last_occur_date, &instance_count, &remain_occur_count);
+                    if (inst->orig_state == SX_INSTANCE_STATE_IGNORED)
+                        continue;
                     break;
                 case SX_INSTANCE_STATE_POSTPONED:
-                    if (inst->orig_state != SX_INSTANCE_STATE_POSTPONED)
-                    {
-                        gnc_sx_add_defer_instance(instances->sx,
-                                                  gnc_sx_clone_temporal_state (inst->temporal_state));
-                    }
-                    increment_sx_state(inst, &last_occur_date, &instance_count, &remain_occur_count);
+                    if (inst->orig_state == SX_INSTANCE_STATE_POSTPONED)
+                        continue;
+                    gnc_sx_add_defer_instance (instances->sx,
+                                               gnc_sx_clone_temporal_state (inst->temporal_state));
                     break;
                 case SX_INSTANCE_STATE_TO_CREATE:
-                    create_transactions_for_instance (inst,
-                                                      created_transaction_guids,
-                                                      &instance_errors);
-                    if (instance_errors == NULL)
-                    {
-                        increment_sx_state (inst, &last_occur_date,
-                                            &instance_count,
-                                            &remain_occur_count);
-                        gnc_sx_instance_model_change_instance_state
-                            (model, inst, SX_INSTANCE_STATE_CREATED);
-                    }
-                    else if (creation_errors)
-                    {
-                        *creation_errors = g_list_concat (*creation_errors,
-                                                          instance_errors);
-                        instance_errors = NULL;
-                    }
-                    break;
-                case SX_INSTANCE_STATE_REMINDER:
-                    // do nothing
-                    // assert no non-remind instances after this?
+                    create_transactions_for_instance (inst, created_transaction_guids, &instance_errors);
+                    if (!instance_errors)
+                        gnc_sx_instance_model_change_instance_state (model, inst, SX_INSTANCE_STATE_CREATED);
                     break;
                 default:
                     g_assert_not_reached();
@@ -1545,7 +1490,20 @@ gnc_sx_instance_model_effect_change(GncSxInstanceModel *model,
             }
 
             if (instance_errors)
-                g_list_free_full (instance_errors, g_free);
+            {
+                if (creation_errors)
+                    *creation_errors = g_list_concat (*creation_errors, instance_errors);
+                else
+                    g_list_free_full (instance_errors, g_free);
+                break;
+            }
+
+            /* Postponing already advanced the schedule for this occurrence. */
+            if (inst->orig_state == SX_INSTANCE_STATE_POSTPONED)
+                gnc_sx_remove_defer_instance (instances->sx, inst->temporal_state);
+            else
+                increment_sx_state (inst, &last_occur_date, &instance_count, &remain_occur_count);
+            inst->orig_state = inst->state;
         }
 
         xaccSchedXactionSetLastOccurDate(instances->sx, last_occur_date);
@@ -1862,7 +1820,7 @@ create_cashflow_helper(Transaction *template_txn, void *user_data)
             gncn_error = gnc_numeric_check(final);
             if (gncn_error != GNC_ERROR_OK)
             {
-                gchar* err = N_("Error %d in SX [%s] final gnc_numeric value, using 0 instead.");
+                gchar* err = N_("Error %d calculating the split value in SX [%s].");
                 REPORT_ERROR(creation_data->creation_errors, err,
                              gncn_error, xaccSchedXactionGetName(creation_data->sx));
                 final = gnc_numeric_zero();

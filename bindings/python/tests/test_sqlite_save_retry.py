@@ -371,6 +371,18 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
         transaction.CommitEdit()
         return transaction
 
+    def test_empty_lot_survives_reopen(self):
+        with self.saved_book() as (_, uri):
+            with Session(uri) as session:
+                account = session.book.get_root_account().lookup_by_name("A")
+                lot = core.gnc_lot_make_default(account.instance)
+                core.xaccAccountInsertLot(account.instance, lot)
+            with Session(uri) as reopened:
+                account = reopened.book.get_root_account().lookup_by_name("A")
+                lots = account.GetLotList()
+                self.assertEqual(len(lots), 1)
+                self.assertEqual(lots[0].count_splits(), 0)
+
     def test_save_as_after_pending_deletion(self):
         with self.saved_book() as (path, uri), closing(sqlite3.connect(path)) as writer:
             copy_uri = "sqlite3://" + str(path.with_name("copy.gnucash"))

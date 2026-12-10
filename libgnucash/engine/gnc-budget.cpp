@@ -348,6 +348,8 @@ clone_budget_values_cb(Account* a, gpointer user_data)
             gnc_budget_set_account_period_value(data->new_b, a, i,
                                                 gnc_budget_get_account_period_value(data->old_b, a, i));
         }
+        if (auto note = gnc_budget_get_account_period_note (data->old_b, a, i))
+            gnc_budget_set_account_period_note (data->new_b, a, i, note);
     }
 }
 

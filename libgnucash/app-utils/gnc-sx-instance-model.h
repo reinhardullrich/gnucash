@@ -70,7 +70,7 @@ typedef struct _GncSxInstance
 {
     GncSxInstances *parent; /**< the parent instances collection. **/
     SXTmpStateData *temporal_state; /**< the sx creation temporal state. **/
-    GncSxInstanceState orig_state; /**< the original state at generation time. **/
+    GncSxInstanceState orig_state; /**< the state at generation or after the last applied change. **/
     GncSxInstanceState state; /**< the current state of the instance (during editing) **/
     GDate date; /**< the instance date. **/
     GHashTable *variable_bindings; /**< variable bindings. **/

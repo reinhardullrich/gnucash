@@ -44,6 +44,24 @@ test_gnc_set_budget_name()
 }
 
 static void
+test_clone_notes (void)
+{
+    QofBook *book = qof_book_new ();
+    Account *account = xaccMallocAccount (book);
+    gnc_account_append_child (gnc_book_get_root_account (book), account);
+    GncBudget *source = gnc_budget_new (book);
+    gnc_budget_set_account_period_value (source, account, 0, gnc_numeric_create (84, 1));
+    gnc_budget_set_account_period_note (source, account, 0, "Service");
+    gnc_budget_set_account_period_note (source, account, 1, "Awaiting quote");
+
+    GncBudget *copy = gnc_budget_clone (source);
+    g_assert_cmpstr (gnc_budget_get_account_period_note (copy, account, 0), ==, "Service");
+    g_assert_cmpstr (gnc_budget_get_account_period_note (copy, account, 1), ==, "Awaiting quote");
+    g_assert_false (gnc_budget_is_account_period_value_set (copy, account, 1));
+    qof_book_destroy (book);
+}
+
+static void
 test_gnc_set_budget_description()
 {
     QofBook *book = qof_book_new();
@@ -194,6 +212,7 @@ void
 test_suite_budget(void)
 {
 
+    GNC_TEST_ADD_FUNC(suitename, "clone_notes", test_clone_notes);
     GNC_TEST_ADD_FUNC(suitename, "gnc_budget_set_name()", test_gnc_set_budget_name);
     GNC_TEST_ADD_FUNC(suitename, "gnc_budget_set_description()", test_gnc_set_budget_description);
     GNC_TEST_ADD_FUNC(suitename, "gnc_budget_set_num_periods()", test_gnc_set_budget_num_periods);

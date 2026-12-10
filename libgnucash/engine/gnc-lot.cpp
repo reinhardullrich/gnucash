@@ -406,7 +406,12 @@ gnc_lot_set_account(GNCLot* lot, Account* account)
     {
         GNCLotPrivate* priv;
         priv = GET_PRIVATE(lot);
+        if (priv->account == account)
+            return;
+        gnc_lot_begin_edit (lot);
         priv->account = account;
+        qof_instance_set_dirty (QOF_INSTANCE (lot));
+        gnc_lot_commit_edit (lot);
     }
 }
 

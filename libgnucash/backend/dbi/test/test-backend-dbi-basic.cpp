@@ -43,6 +43,7 @@
 #include "Transaction.h"
 #include "Split.h"
 #include "gnc-commodity.h"
+#include "gnc-budget.h"
 #include "gncAddress.h"
 #include "gncCustomer.h"
 #include "gncInvoice.h"
@@ -406,6 +407,13 @@ test_dbi_store_and_reload (Fixture* fixture, gconstpointer pData)
     if (fixture->filename)
         url = fixture->filename;
 
+    auto book = qof_session_get_book (fixture->session);
+    auto account = gnc_account_nth_child (gnc_book_get_root_account (book), 0);
+    auto budget = gnc_budget_new (book);
+    gnc_budget_set_account_period_value (budget, account, 0, gnc_numeric_create (84, 1));
+    gnc_budget_set_account_period_note (budget, account, 0, "Service");
+    gnc_budget_set_account_period_note (budget, account, 1, "Awaiting quote");
+
     // Save the session data
     auto book2{qof_book_new()};
     auto session_2 = qof_session_new (book2);
@@ -428,6 +436,13 @@ test_dbi_store_and_reload (Fixture* fixture, gconstpointer pData)
     qof_session_load (session_3, NULL);
     g_assert_true (session_3 != NULL);
     g_assert_cmpint (qof_session_get_error (session_3), == , ERR_BACKEND_NO_ERR);
+    auto reopened = qof_session_get_book (session_3);
+    auto loaded_budget = gnc_budget_lookup (gnc_budget_get_guid (budget), reopened);
+    auto loaded_account = xaccAccountLookup (xaccAccountGetGUID (account), reopened);
+    g_assert_nonnull (loaded_budget);
+    g_assert_nonnull (loaded_account);
+    g_assert_cmpstr (gnc_budget_get_account_period_note (loaded_budget, loaded_account, 0), ==, "Service");
+    g_assert_cmpstr (gnc_budget_get_account_period_note (loaded_budget, loaded_account, 1), ==, "Awaiting quote");
     // Compare with the original data
     compare_books (qof_session_get_book (session_2),
                    qof_session_get_book (session_3));

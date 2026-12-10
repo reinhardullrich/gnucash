@@ -238,16 +238,8 @@ make_one_transaction_begin (TTInfoPtr& tti, Account **account1, Account **accoun
 
 }
 
-static void
-make_one_transaction_end(TTInfoPtr& tti, SchedXaction *sx)
-{
-    QofBook *book = qof_session_get_book(gnc_get_current_session());
-    xaccSchedXactionSetTemplateTrans (sx, { tti }, book);
-}
-
-static void
-make_one_transaction_with_two_splits(SchedXaction *sx, const char *value1,
-                                     const char *value2, int set_txcurr)
+static TTInfoPtr
+two_split_template (const char *value1, const char *value2, int set_txcurr)
 {
     TTInfoPtr tti;
     Account *account1;
@@ -269,7 +261,63 @@ make_one_transaction_with_two_splits(SchedXaction *sx, const char *value1,
     split2->set_credit_formula (value2);
     tti->append_template_split (split2);
 
-    make_one_transaction_end (tti, sx);
+    return tti;
+}
+
+static void
+make_one_transaction_with_two_splits (SchedXaction *sx, const char *debit,
+                                      const char *credit, int set_currency)
+{
+    auto book = qof_session_get_book (gnc_get_current_session ());
+    xaccSchedXactionSetTemplateTrans (sx, {two_split_template (debit, credit, set_currency)}, book);
+}
+
+static void
+test_retry_postponed_occurrence ()
+{
+    GDate today;
+    gnc_gdate_set_today (&today);
+    auto sx = add_daily_sx ("Retry", &today, nullptr, nullptr);
+    xaccSchedXactionSetNumOccur (sx, 3);
+    xaccSchedXactionSetRemOccur (sx, 3);
+    auto fixed = two_split_template ("456", "456", TRUE);
+    auto variable = two_split_template ("123 / divisor", "123 / divisor", TRUE);
+    auto book = qof_session_get_book (gnc_get_current_session ());
+    xaccSchedXactionSetTemplateTrans (sx, {fixed, variable}, book);
+
+    auto model = gnc_sx_get_instances (&today, FALSE);
+    auto instances = static_cast<GncSxInstances*> (gnc_sx_instance_model_get_sx_instances_list (model)->data);
+    auto inst = _nth_instance (instances, 0);
+    gnc_sx_instance_model_change_instance_state (model, inst, SX_INSTANCE_STATE_POSTPONED);
+    gnc_sx_instance_model_effect_change (model, FALSE, nullptr, nullptr);
+    gnc_sx_instance_model_effect_change (model, FALSE, nullptr, nullptr);
+    do_test (xaccSchedXactionGetRemOccur (sx) == 2, "postpone consumes one occurrence");
+    g_object_unref (model);
+
+    model = gnc_sx_get_instances (&today, FALSE);
+    instances = static_cast<GncSxInstances*> (gnc_sx_instance_model_get_sx_instances_list (model)->data);
+    inst = _nth_instance (instances, 0);
+    gnc_sx_instance_model_change_instance_state (model, inst, SX_INSTANCE_STATE_TO_CREATE);
+    auto divisor = static_cast<GncSxVariable*> (g_hash_table_lookup (inst->variable_bindings, "divisor"));
+    auto value = gnc_numeric_zero ();
+    gnc_sx_instance_model_set_variable (model, inst, divisor, &value);
+    GList *errors = nullptr, *created = nullptr;
+    gnc_sx_instance_model_effect_change (model, FALSE, &created, &errors);
+    do_test (errors && !created, "failed occurrence posts no transactions");
+    do_test (gnc_sx_get_defer_instances (sx) != nullptr, "failed postponed occurrence stays pending");
+    do_test (xaccAccountGetSplitsSize (fixed->get_template_splits ()[0]->get_account ()) == 0,
+             "valid sibling transaction was not posted");
+    g_list_free_full (errors, g_free);
+
+    value = gnc_numeric_create (1, 1);
+    gnc_sx_instance_model_set_variable (model, inst, divisor, &value);
+    gnc_sx_instance_model_effect_change (model, FALSE, &created, nullptr);
+    do_test (g_list_length (created) == 2, "corrected retry posts both transactions");
+    do_test (!gnc_sx_get_defer_instances (sx) && xaccSchedXactionGetRemOccur (sx) == 2,
+             "creating a postponed occurrence preserves the remaining count");
+    g_list_free (created);
+    g_object_unref (model);
+    remove_sx (sx);
 }
 
 static void
@@ -351,6 +399,7 @@ real_main(void *closure, int argc, char **argv)
     }
     test_basic();
     test_state_changes();
+    test_retry_postponed_occurrence ();
 
     test_auto_create_transactions("make_one_transaction", make_one_transaction, 1);
     test_auto_create_transactions("make_one_zero_transaction", make_one_zero_transaction, 1);

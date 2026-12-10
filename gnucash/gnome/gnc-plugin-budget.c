@@ -104,9 +104,13 @@ page_changed (GncMainWindow *window, GncPluginPage *page, gpointer user_data)
     GSimpleActionGroup *simple_action_group =
         gnc_main_window_get_action_group (window, PLUGIN_ACTIONS_NAME);
 
-    if (qof_book_is_readonly (gnc_get_current_book()))
-        gnc_plugin_set_actions_enabled (G_ACTION_MAP(simple_action_group), plugin_writeable_actions,
-                                        FALSE);
+    QofBook *book = gnc_get_current_book ();
+    gboolean writable = !qof_book_is_readonly (book);
+    GActionMap *actions = G_ACTION_MAP (simple_action_group);
+    GAction *open = g_action_map_lookup_action (actions, "OpenBudgetAction");
+    gnc_plugin_set_actions_enabled (actions, plugin_writeable_actions, writable);
+    g_simple_action_set_enabled (G_SIMPLE_ACTION (open),
+                                 writable || qof_collection_count (qof_book_get_collection (book, GNC_ID_BUDGET)));
 }
 
 static void
@@ -177,6 +181,9 @@ gnc_plugin_budget_cmd_new_budget (GSimpleAction *simple,
     QofBook *book = gnc_get_current_book();
 
     g_return_if_fail (data != NULL);
+
+    if (qof_book_is_readonly (book))
+        return;
 
     if (!gnc_features_check_used (book, GNC_FEATURE_BUDGET_UNREVERSED))
     {
