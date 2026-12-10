@@ -175,6 +175,8 @@
                  new-acct (xaccAccountGetType same-gnc-account))
                 (xaccAccountSetCommodity
                  new-acct (xaccAccountGetCommodity same-gnc-account))
+                (when (xaccAccountGetNonStdSCU same-gnc-account)
+                  (xaccAccountSetCommoditySCU new-acct (xaccAccountGetCommoditySCU same-gnc-account)))
                 (xaccAccountSetNotes
                  new-acct (xaccAccountGetNotes same-gnc-account))
                 (xaccAccountSetColor
@@ -461,6 +463,23 @@
                    gnc-acct-hash old-root new-root)))))
        sorted-accounts-list)
 
+      ;; Check the mapped account's share precision before creating transactions.
+      (for-each
+       (lambda (file)
+         (for-each
+          (lambda (xtn)
+            (when (memq (qif-xtn:action xtn)
+                        '(buy buyx sell sellx shrsin shrsout reinvint reinvdiv reinvsg reinvsh reinvmd reinvlg))
+              (let* ((name (default-stock-acct (qif-xtn:from-acct xtn) (qif-xtn:security-name xtn)))
+                     (entry (hash-ref qif-acct-map name))
+                     (acct (hash-ref gnc-acct-hash (qif-map-entry:gnc-name entry))))
+                (unless (integer? (* (qif-xtn:num-shares xtn) (xaccAccountGetCommoditySCU acct)))
+                  (errorproc (format #f (G_ "Share quantity cannot be represented in account ~a.") name))
+                  (qif-import:qif-to-gnc-undo new-root)
+                  (throw 'share-precision)))))
+          (qif-file:xtns file)))
+       qif-files-list)
+
       ;; Run through the markable transactions marking any
       ;; duplicates.  marked transactions/splits won't get imported.
       (if progress-dialog
@@ -534,6 +553,8 @@
               (let* ((symbol (qif-price:symbol price))
                      (commodity (hash-ref symbols symbol)))
                 (cond
+                 ((eq? commodity 'ambiguous)
+                  (errorproc (format #f (G_ "Skipped price: more than one security has the symbol ~a.") symbol)))
                  ((not commodity)
                   (errorproc (format #f (G_ "Warning: cannot find commodity for symbol ~a.") symbol)))
                  ((duplicate-price? pricedb commodity default-currency price)
@@ -862,14 +883,16 @@
                       div divx miscinc miscincx xin rtrncap rtrncapx)
              (xaccSplitSetValue gnc-near-split xtn-amt)
              (xaccSplitSetAmount gnc-near-split xtn-amt)
-             (xaccSplitSetValue gnc-far-split (n- xtn-amt))
-             (xaccSplitSetAmount gnc-far-split (n- xtn-amt)))
+             (let ((gross (n+ xtn-amt (or commission-amt 0))))
+               (xaccSplitSetValue gnc-far-split (n- gross))
+               (xaccSplitSetAmount gnc-far-split (n- gross))))
 
             ((xout miscexp miscexpx margint margintx)
              (xaccSplitSetValue gnc-near-split (n- xtn-amt))
              (xaccSplitSetAmount gnc-near-split (n- xtn-amt))
-             (xaccSplitSetValue gnc-far-split  xtn-amt)
-             (xaccSplitSetAmount gnc-far-split  xtn-amt))
+             (let ((net (nsub xtn-amt (or commission-amt 0))))
+               (xaccSplitSetValue gnc-far-split net)
+               (xaccSplitSetAmount gnc-far-split net)))
 
             ((shrsin)
              ;; getting rid of the old equity-acct-per-stock trick.
@@ -1390,8 +1413,11 @@
   (let ((table (make-hash-table 20)))
     (hash-for-each
       (lambda (stock commodity)
-        (let ((symbol (gnc-commodity-get-mnemonic commodity)))
-          (hash-set! table symbol commodity)))
+        (let* ((symbol (gnc-commodity-get-mnemonic commodity))
+               (known (hash-ref table symbol)))
+          (cond ((not known) (hash-set! table symbol commodity))
+                ((and (not (eq? known 'ambiguous)) (not (gnc-commodity-equiv known commodity)))
+                 (hash-set! table symbol 'ambiguous)))))
      stock-map)
    table))
 

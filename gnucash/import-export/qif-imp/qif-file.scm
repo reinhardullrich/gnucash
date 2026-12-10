@@ -627,7 +627,7 @@
                  (string=? (string-trim-right payee)
                            "Opening Balance")
                  cat-is-acct?)
-            (and acct-name (string? acct-name)
+            (and cat-is-acct? (string? acct-name)
                  (string=? acct-name category)
                  (not security)))
         ;; this is an explicit "Opening Balance" transaction.  we need
@@ -981,14 +981,19 @@
       (every
        (lambda (xtn)
          (let ((action (qif-xtn:action xtn)) (shares (qif-xtn:num-shares xtn)))
-           (or (not (memq action '(buy buyx sell sellx shrsin shrsout stksplit
-                                       reinvint reinvdiv reinvsg reinvsh reinvmd reinvlg)))
-               (and shares (not (zero? shares)))
-               (begin
-                 (add-error 'num-shares
-                            (format #f (G_ "A nonzero share quantity is required for ‘~a’.")
-                                    (or (qif-xtn:payee xtn) "")))
-                 #f))))
+           (cond
+            ((eq? action 'stksplit)
+             (or (and shares (positive? shares))
+                 (begin (add-error 'num-shares (G_ "A stock split requires a positive ratio.")) #f)))
+            ((memq action '(buy buyx sell sellx shrsin shrsout reinvint reinvdiv reinvsg
+                                reinvsh reinvmd reinvlg))
+             (or (and shares (not (zero? shares)))
+                 (begin
+                   (add-error 'num-shares
+                              (format #f (G_ "A nonzero share quantity is required for ‘~a’.")
+                                      (or (qif-xtn:payee xtn) "")))
+                   #f)))
+            (else #t))))
        (qif-file:xtns self))
 
       ;; Commissions; assume this is 10% of the transaction effort.

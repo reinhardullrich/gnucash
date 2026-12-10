@@ -504,7 +504,8 @@
                      (assign! (list (if (memq action '(sell sellx shrsout))
                                         (- gross fee)
                                         (+ gross fee))))))
-              (assign! amounts)))
+              (and (or action (qif-split:amount (car splits)))
+                   (assign! amounts))))
         (let ((total (and (qif-split:amount default) (car amounts))))
           ;; Some writers reverse the signs on all explicit split amounts.
           (define (allocations sign)

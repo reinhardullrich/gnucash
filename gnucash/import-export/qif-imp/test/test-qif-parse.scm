@@ -405,6 +405,9 @@
            #:get (lambda (xtn) (qif-split:memo (qif-xtn:default-split xtn)))))
   (test-equal "new date without closing the previous transaction" #f
     (parse "T100\nD12/30/2025\nT75"))
+  (test-equal "bank payment requires an amount" #f (parse "LFees"))
+  (test-equal "explicit zero bank payment" '(0) (parse "T0"))
+  (test-equal "negative split ratio" #f (parse "NStkSplit\nYExample\nQ-20" #:type "Invst"))
   (test-equal "trade without a share quantity" #f
     (parse "NBuy\nYExample\nI25\nT100" #:type "Invst"))
   (test-equal "transfer of four shares at 25 without a cash total" '(100)

@@ -160,6 +160,12 @@
       (gnc:account-tree-catenate-and-merge root (convert split))
       (test-equal "2-for-1 on four previously imported shares" 8
         (xaccAccountGetBalance (gnc-account-lookup-by-name root "Example")))
+      (test-equal "purchase smaller than the stock account precision" 'share-precision
+        (convert "D12/21/2025\nNBuy\nYExample\nQ0.00001\nI100000\nT1\n^\n"))
+      (gnc:account-tree-catenate-and-merge root
+        (convert "D12/22/2025\nNDiv\nYExample\nT98\nO2\n^\n"))
+      (test-assert "a dividend fee does not generate an imbalance account"
+        (null? (gnc-account-lookup-by-name root "Imbalance-EUR")))
       (test-equal "unrepresentable unsplit cash amount" 'split-amount
         (convert "D12/21/2025\nNBuy\nYExample\nQ1\nT0.004\n^\n")))
     (teardown)))
