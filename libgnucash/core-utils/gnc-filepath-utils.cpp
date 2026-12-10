@@ -1322,7 +1322,7 @@ gnc_list_all_paths ()
 }
 
 static constexpr ctll::fixed_string
-backup_regex (".*[.](?:xac|gnucash)[.][0-9]{14}[.](?:xac|gnucash)$");
+backup_regex (".*[.](?:xac|gnucash)[.][0-9]{14}(?:[.]xac|(?:-[1-9][0-9]*)?[.]gnucash)$");
 
 gboolean gnc_filename_is_backup (const char *filename)
 {

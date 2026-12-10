@@ -50,7 +50,7 @@ public:
 private:
     bool save_may_clobber_data();
     void get_file_lock(SessionOpenMode);
-    bool link_or_make_backup(const std::string& orig, const std::string& bkup);
+    bool link_or_make_backup(const std::string& base, const std::string& extension);
     bool backup_file();
     bool write_to_file(bool make_backup);
     void remove_old_files();

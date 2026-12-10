@@ -146,6 +146,11 @@ TEST_F (PathTest, gnc_filename_is_backup)
     EXPECT_EQ (gnc_filename_is_backup ("a.gnucash"), false);
     EXPECT_EQ (gnc_filename_is_backup ("a.gnucash.20201131010203.gnucash"), true);
 
+    EXPECT_TRUE (gnc_filename_is_backup ("a.gnucash.20201131010203-12.gnucash"));
+    EXPECT_FALSE (gnc_filename_is_datafile ("a.gnucash.20201131010203-12.gnucash"));
+    EXPECT_FALSE (gnc_filename_is_backup ("a.gnucash.20201131010203-0.gnucash"));
+    EXPECT_FALSE (gnc_filename_is_backup ("a.gnucash.20201131010203-1.xac"));
+
     EXPECT_EQ (gnc_filename_is_datafile (nullptr), false);
     EXPECT_EQ (gnc_filename_is_datafile (""), false);
     EXPECT_EQ (gnc_filename_is_datafile ("a.gnucash"), true);

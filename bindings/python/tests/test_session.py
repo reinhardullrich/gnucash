@@ -61,6 +61,31 @@ class TestSession(TestCase):
                 ses.begin(uri, is_new=True)
 
 
+    def test_xml_successive_saves_keep_each_revision(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "book.gnucash"
+            uri = "xml://" + str(path)
+            with Session(uri, SessionOpenMode.SESSION_NEW_STORE) as writer:
+                account = writer.book.get_root_account()
+                for edit in ("first", "second", "third"):
+                    account.SetDescription(edit)
+                    writer.save()
+
+            def read_description(bookfile):
+                reader = Session("xml://" + str(bookfile), SessionOpenMode.SESSION_READ_ONLY)
+                try:
+                    return reader.book.get_root_account().GetDescription()
+                finally:
+                    reader.end()
+                    reader.destroy()
+
+            backups = path.parent.glob("book.gnucash.*.gnucash")
+            self.assertCountEqual([read_description(p) for p in backups], ["first", "second"])
+            self.assertEqual(read_description(path), "third")
+
     def test_account_export_write_limit(self):
         import signal
         if not hasattr(signal, "SIGXFSZ"):
