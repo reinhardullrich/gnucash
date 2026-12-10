@@ -2612,15 +2612,17 @@ xaccTransReverse (Transaction *orig)
         xaccSplitSetReconcile(s, NREC);
     });
 
-    /* Now update the original with a pointer to the new one */
-    qof_instance_set_path_kvp<GncGUID*> (QOF_INSTANCE (orig), guid_copy(xaccTransGetGUID(trans)),
-                                         {TRANS_REVERSED_BY});
-
     /* Make sure the reverse transaction is not read-only */
     xaccTransClearReadOnly(trans);
 
     qof_instance_set_dirty(QOF_INSTANCE(trans));
     xaccTransCommitEdit(trans);
+
+    xaccTransBeginEdit(orig);
+    /* Now update the original with a pointer to the new one */
+    qof_instance_set_path_kvp<GncGUID*> (QOF_INSTANCE (orig), guid_copy(xaccTransGetGUID(trans)),
+                                         {TRANS_REVERSED_BY});
+    xaccTransCommitEdit(orig);
     return trans;
 }
 

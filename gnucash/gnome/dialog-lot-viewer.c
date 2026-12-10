@@ -105,7 +105,6 @@ struct _GNCLotViewer
 #endif
     GtkButton       * delete_button;
     GtkButton       * scrub_lot_button;
-    GtkButton       * new_lot_button;
     GtkTreeView     * lot_view;
     GtkListStore    * lot_store;
     GtkTextView     * lot_notes;
@@ -230,6 +229,12 @@ lv_show_splits_free (GNCLotViewer *lv)
 }
 
 /* ======================================================================== */
+static gboolean
+lv_read_only (GNCLotViewer *lv)
+{
+    return qof_book_is_readonly (gnc_account_get_book (lv->account));
+}
+
 /* Save potential changes to the currently selected lot */
 
 static void
@@ -239,7 +244,7 @@ lv_save_current_lot (GNCLotViewer *lv)
     const char * str;
     char * notes;
 
-    if (lot)
+    if (lot && !lv_read_only (lv))
     {
         gnc_lot_begin_edit (lot);
 
@@ -290,6 +295,7 @@ static void
 lv_select_row (GNCLotViewer *lv,
                GNCLot       *lot)
 {
+    gboolean writable = !lv_read_only (lv);
     const char * str;
 
     lv_save_current_lot (lv);
@@ -297,13 +303,13 @@ lv_select_row (GNCLotViewer *lv,
     str = gnc_lot_get_title (lot);
     if (!str) str = "";
     gtk_entry_set_text (lv->title_entry, str);
-    gtk_editable_set_editable (GTK_EDITABLE(lv->title_entry), TRUE);
+    gtk_editable_set_editable (GTK_EDITABLE(lv->title_entry), writable);
 
     /* Set the notes field */
     str = gnc_lot_get_notes (lot);
     if (!str) str = "";
     xxxgtk_textview_set_text (lv->lot_notes, str);
-    gtk_text_view_set_editable (lv->lot_notes, TRUE);
+    gtk_text_view_set_editable (lv->lot_notes, writable);
 
     /* Don't set until end, to avoid recursion in gtkentry "changed" cb. */
     lv->selected_lot = lot;
@@ -312,8 +318,8 @@ lv_select_row (GNCLotViewer *lv,
 #ifdef LOTS_READY_FOR_SHOWTIME
     gtk_widget_set_sensitive (GTK_WIDGET(lv->regview_button), TRUE);
 #endif
-    gtk_widget_set_sensitive (GTK_WIDGET(lv->delete_button), TRUE);
-    gtk_widget_set_sensitive (GTK_WIDGET(lv->scrub_lot_button), TRUE);
+    gtk_widget_set_sensitive (GTK_WIDGET(lv->delete_button), writable);
+    gtk_widget_set_sensitive (GTK_WIDGET(lv->scrub_lot_button), writable);
 }
 
 /* ======================================================================== */
@@ -586,7 +592,7 @@ lv_update_split_buttons (GNCLotViewer *lv)
     Split *split;
     gtk_widget_set_sensitive (GTK_WIDGET(lv->add_split_to_lot_button), FALSE);
     gtk_widget_set_sensitive (GTK_WIDGET(lv->remove_split_from_lot_button), FALSE);
-    if (NULL != lv->selected_lot)
+    if (lv->selected_lot && !lv_read_only (lv))
     {
         if (NULL != lv_get_selected_split (lv, lv->split_free_view) )
         {
@@ -725,7 +731,7 @@ lv_add_split_to_lot_cb (GtkWidget *widget, GNCLotViewer * lv)
 {
     Split *split;
 
-    if ( NULL == lv->selected_lot ) return;
+    if (!lv->selected_lot || lv_read_only (lv)) return;
     split = lv_get_selected_split (lv, lv->split_free_view);
     if ( NULL == split ) return;
 
@@ -743,7 +749,7 @@ lv_remove_split_from_lot_cb (GtkWidget *widget, GNCLotViewer * lv)
 {
     Split *split;
 
-    if ( NULL == lv->selected_lot ) return;
+    if (!lv->selected_lot || lv_read_only (lv)) return;
     split = lv_get_selected_split (lv, lv->split_in_lot_view);
     if ( NULL == split ) return;
 
@@ -779,6 +785,9 @@ lv_response_cb (GtkDialog *dialog, gint response, gpointer data)
 {
     GNCLotViewer *lv = data;
     GNCLot *lot = lv->selected_lot;
+
+    if (response != GTK_RESPONSE_CLOSE && response != RESPONSE_VIEW && lv_read_only (lv))
+        return;
 
     switch (response)
     {
@@ -1114,7 +1123,8 @@ lv_create (GNCLotViewer *lv, GtkWindow *parent)
 #endif
     lv->delete_button = GTK_BUTTON(gtk_builder_get_object (builder, "delete_button"));
     lv->scrub_lot_button = GTK_BUTTON(gtk_builder_get_object (builder, "scrub_lot_button"));
-    lv->new_lot_button = GTK_BUTTON(gtk_builder_get_object (builder, "new_lot_button"));
+    gtk_dialog_set_response_sensitive (GTK_DIALOG(lv->window), RESPONSE_NEW_LOT, !lv_read_only (lv));
+    gtk_dialog_set_response_sensitive (GTK_DIALOG(lv->window), RESPONSE_SCRUB_ACCOUNT, !lv_read_only (lv));
 
     lv->only_show_open_lots_checkbutton = GTK_TOGGLE_BUTTON(gtk_builder_get_object (builder, "only_show_open_lots_checkbutton"));
     g_signal_connect (lv->only_show_open_lots_checkbutton, "toggled", G_CALLBACK(lv_only_show_open_lots_changed_cb), lv);

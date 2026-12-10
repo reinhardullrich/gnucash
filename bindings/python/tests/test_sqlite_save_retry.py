@@ -383,6 +383,22 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                 self.assertEqual(len(lots), 1)
                 self.assertEqual(lots[0].count_splits(), 0)
 
+    def test_reversal_link_survives_reopen(self):
+        with self.saved_book() as (_, uri):
+            with Session(uri) as session:
+                original = self.add_transaction(session.book)
+                reversal = original.Reverse()
+                reversal_id = reversal.GetGUID().to_string()
+            with Session(uri) as reopened:
+                account = reopened.book.get_root_account().lookup_by_name("A")
+                splits = account.GetSplitList()
+                self.assertEqual(len(splits), 2)
+                self.assertTrue(account.GetBalance().zero_p())
+                original = next(s.GetParent() for s in splits if s.GetAmount().positive_p())
+                reversal = original.GetReversedBy()
+                self.assertIsNotNone(reversal)
+                self.assertEqual(reversal.GetGUID().to_string(), reversal_id)
+
     def test_save_as_after_pending_deletion(self):
         with self.saved_book() as (path, uri), closing(sqlite3.connect(path)) as writer:
             copy_uri = "sqlite3://" + str(path.with_name("copy.gnucash"))
