@@ -247,6 +247,24 @@ TEST_F(StockAssistantTest, RejectsInvalidPurchasesBeforePosting)
     EXPECT_TRUE(xaccAccountGetSplits(stock_account).empty());
 }
 
+TEST_F(StockAssistantTest, RejectsSubcentPurchaseAndFeeBeforePosting)
+{
+    StockAssistantModel model(stock_account);
+    instantiate_model(model, easyTestCases[0]);
+    model.stock_entry()->set_value(gnc_numeric_create(24005, 1000));
+    model.cash_entry()->set_value(gnc_numeric_create(2401, 100));
+    model.fees_entry()->set_capitalize(true);
+    model.fees_entry()->set_value(gnc_numeric_create(5, 1000));
+    EXPECT_FALSE(std::get<0>(model.generate_list_of_splits()));
+    EXPECT_FALSE(std::get<0>(model.create_transaction()));
+    EXPECT_TRUE(xaccAccountGetSplits(stock_account).empty());
+
+    model.stock_entry()->set_value(gnc_numeric_create(24, 1));
+    model.fees_entry()->set_value(gnc_numeric_create(1, 100));
+    ASSERT_TRUE(std::get<0>(model.generate_list_of_splits()));
+    ASSERT_TRUE(std::get<0>(model.create_transaction()));
+}
+
 TEST_F(StockAssistantTest, LimitsLongSalesToAvailableShares)
 {
     StockAssistantModel opening(stock_account);

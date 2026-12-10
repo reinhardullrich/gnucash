@@ -4,8 +4,8 @@ from datetime import datetime, timezone, timedelta
 
 from gnucash import Account, \
     ACCT_TYPE_RECEIVABLE, ACCT_TYPE_INCOME, ACCT_TYPE_BANK, \
-    GncNumeric
-from gnucash.gnucash_business import Vendor, Employee, Customer, Job, Invoice, Entry
+    ACCT_TYPE_CREDIT, ACCT_TYPE_PAYABLE, GncNumeric, GncPrice
+from gnucash.gnucash_business import Vendor, Employee, Customer, Job, Invoice, Entry, Bill, GNC_PAYMENT_CARD
 
 from test_book import BookSession
 
@@ -82,6 +82,37 @@ class TestBusiness(BusinessSession):
         self.assertTrue( posted_transaction != None )
         invoice_from_transaction = posted_transaction.GetInvoiceFromTxn()
         self.assertTrue( invoice_from_transaction != None and invoice_from_transaction.GetID() == self.invoice.GetID() )
+
+    def test_foreign_currency_voucher(self):
+        usd = self.table.lookup('CURRENCY', 'USD')
+        card = Account(self.book)
+        card.SetType(ACCT_TYPE_CREDIT)
+        card.SetCommodity(usd)
+        self.employee.SetCCard(card)
+        payable = Account(self.book)
+        payable.SetType(ACCT_TYPE_PAYABLE)
+        payable.SetCommodity(self.currency)
+        voucher = Bill(self.book, 'EX-1', self.currency, self.employee)
+        entry = Entry(self.book)
+        entry.SetQuantity(GncNumeric(1))
+        entry.SetBillPrice(GncNumeric(75))
+        entry.SetBillAccount(self.bank)
+        entry.SetBillPayment(GNC_PAYMENT_CARD)
+        voucher.AddEntry(entry)
+        voucher.PostToAccount(payable, self.today, self.today, "", True, False)
+        self.assertFalse(voucher.IsPosted())
+        self.assertEqual(card.GetSplitList(), [])
+
+        rate = GncPrice(self.book)
+        rate.set_commodity(usd)
+        rate.set_currency(self.currency)
+        rate.set_value(GncNumeric(5, 6))
+        voucher.AddPrice(rate)
+        voucher.PostToAccount(payable, self.today, self.today, "", True, False)
+        self.assertTrue(voucher.IsPosted())
+        split, = card.GetSplitList()
+        self.assertEqual(split.GetAmount().to_fraction(), -90)
+        self.assertEqual(split.GetValue().to_fraction(), -75)
 
     def test_invoice_payment(self):
         """

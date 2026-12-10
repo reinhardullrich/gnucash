@@ -1407,13 +1407,21 @@ StockAssistantModel::generate_list_of_splits() {
         m_list_of_splits.push_back (m_capgains_entry.get());
     }
 
-    std::for_each(m_list_of_splits.begin(), m_list_of_splits.end(),
-                    [&debit, &credit](auto& entry) {
-                        if (entry->debit_side())
-                            debit += entry->value();
-                        else
-                            credit += entry->value();
-                    });
+    auto fraction = gnc_commodity_get_fraction(m_currency);
+    bool exact_values = true;
+    for (auto entry : m_list_of_splits)
+    {
+        auto value = entry->value();
+        if (gnc_numeric_check(gnc_numeric_convert(value, fraction, GNC_HOW_RND_NEVER)))
+            exact_values = false;
+        if (entry->debit_side())
+            debit += value;
+        else
+            credit += value;
+    }
+
+    if (!exact_values)
+        m_logger.error(_("Each monetary amount, including fees, must be representable in the transaction currency."));
 
     if (gnc_numeric_check(debit) || gnc_numeric_check(credit) ||!gnc_numeric_equal (debit, credit))
     {

@@ -454,66 +454,59 @@ gnc_price_set_dirty (GNCPrice *p)
 }
 
 void
-gnc_price_set_commodity(GNCPrice *p, gnc_commodity *c)
+gnc_price_set_commodity_currency_time (GNCPrice *p, gnc_commodity *commodity,
+                                       gnc_commodity *currency, time64 t)
 {
     if (!p) return;
+    bool pair_changed = !gnc_commodity_equiv (p->commodity, commodity) ||
+                        !gnc_commodity_equiv (p->currency, currency);
+    if (!pair_changed && p->tmspec == t)
+        return;
 
-    if (!gnc_commodity_equiv(p->commodity, c))
+    /* Keep the original index entry if the destination has a preferred quote. */
+    if (p->db && !p->db->bulk_update)
     {
-        /* Changing the commodity requires the hash table
-         * position to be modified. The easiest way of doing
-         * this is to remove and reinsert. */
-        gnc_price_ref (p);
-        remove_price (p->db, p, TRUE);
-        gnc_price_begin_edit (p);
-        p->commodity = c;
-        gnc_price_set_dirty(p);
-        gnc_price_commit_edit (p);
-        add_price (p->db, p);
-        gnc_price_unref (p);
+        auto other = gnc_pricedb_lookup_day_t64 (p->db, commodity, currency, t);
+        bool preferred = other && other->source < p->source;
+        gnc_price_unref (other);
+        if (preferred)
+            return;
     }
-}
 
-
-void
-gnc_price_set_currency(GNCPrice *p, gnc_commodity *c)
-{
-    if (!p) return;
-
-    if (!gnc_commodity_equiv(p->currency, c))
-    {
-        /* Changing the currency requires the hash table
-         * position to be modified. The easiest way of doing
-         * this is to remove and reinsert. */
-        gnc_price_ref (p);
-        remove_price (p->db, p, TRUE);
-        gnc_price_begin_edit (p);
-        p->currency = c;
-        gnc_price_set_dirty(p);
-        gnc_price_commit_edit (p);
+    /* Only the final combination may replace another quote. */
+    gnc_price_ref (p);
+    if (p->db)
+        remove_price (p->db, p, pair_changed);
+    gnc_price_begin_edit (p);
+    p->commodity = commodity;
+    p->currency = currency;
+    p->tmspec = t;
+    gnc_price_set_dirty (p);
+    gnc_price_commit_edit (p);
+    if (p->db)
         add_price (p->db, p);
-        gnc_price_unref (p);
-    }
+    gnc_price_unref (p);
 }
 
 void
-gnc_price_set_time64(GNCPrice *p, time64 t)
+gnc_price_set_commodity (GNCPrice *p, gnc_commodity *c)
 {
-    if (!p) return;
-    if (p->tmspec != t)
-    {
-        /* Changing the datestamp requires the hash table
-         * position to be modified. The easiest way of doing
-         * this is to remove and reinsert. */
-        gnc_price_ref (p);
-        remove_price (p->db, p, FALSE);
-        gnc_price_begin_edit (p);
-        p->tmspec = t;
-        gnc_price_set_dirty(p);
-        gnc_price_commit_edit (p);
-        add_price (p->db, p);
-        gnc_price_unref (p);
-    }
+    if (p)
+        gnc_price_set_commodity_currency_time (p, c, p->currency, p->tmspec);
+}
+
+void
+gnc_price_set_currency (GNCPrice *p, gnc_commodity *c)
+{
+    if (p)
+        gnc_price_set_commodity_currency_time (p, p->commodity, c, p->tmspec);
+}
+
+void
+gnc_price_set_time64 (GNCPrice *p, time64 t)
+{
+    if (p)
+        gnc_price_set_commodity_currency_time (p, p->commodity, p->currency, t);
 }
 
 void

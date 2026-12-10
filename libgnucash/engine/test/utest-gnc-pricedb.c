@@ -741,6 +741,36 @@ test_gnc_price_list_equal (PriceDBFixture *fixture, gconstpointer pData)
 }
 
 static void
+test_move_price (PriceDBFixture *fixture, gconstpointer data)
+{
+    GNCPriceDB *db = fixture->pricedb;
+    QofBook *book = qof_instance_get_book (QOF_INSTANCE (db));
+    Commodities *c = fixture->com;
+    time64 old_day = gnc_dmy2time64 (12, 1, 2025);
+    time64 new_day = gnc_dmy2time64 (13, 1, 2025);
+    GNCPrice *moved = construct_price (book, c->amzn, c->usd, old_day,
+                                       PRICE_SOURCE_EDIT_DLG, gnc_numeric_create (10, 1));
+    GNCPrice *other = construct_price (book, c->amzn, c->eur, old_day,
+                                       PRICE_SOURCE_EDIT_DLG, gnc_numeric_create (8, 1));
+    g_assert_true (gnc_pricedb_add_price (db, moved));
+    g_assert_true (gnc_pricedb_add_price (db, other));
+
+    gnc_price_set_commodity_currency_time (moved, c->amzn, c->eur, new_day);
+    GNCPrice *old_quote = gnc_pricedb_lookup_day_t64 (db, c->amzn, c->eur, old_day);
+    GNCPrice *new_quote = gnc_pricedb_lookup_day_t64 (db, c->amzn, c->eur, new_day);
+    g_assert_true (old_quote == other);
+    g_assert_true (new_quote == moved);
+    g_assert_null (gnc_pricedb_lookup_day_t64 (db, c->amzn, c->usd, old_day));
+    gnc_price_set_source (moved, PRICE_SOURCE_FQ);
+    gnc_price_set_time64 (moved, old_day);
+    g_assert_cmpint (gnc_price_get_time64 (moved), ==, new_day);
+    gnc_price_unref (old_quote);
+    gnc_price_unref (new_quote);
+    gnc_price_unref (moved);
+    gnc_price_unref (other);
+}
+
+static void
 test_gnc_pricedb_get_num_prices (PriceDBFixture *fixture, gconstpointer pData)
 {
     int num = gnc_pricedb_get_num_prices(fixture->pricedb);
@@ -1738,6 +1768,7 @@ GNC_TEST_ADD (suitename, "gnc price list equal", PriceDBFixture, NULL, setup, te
 // GNC_TEST_ADD (suitename, "gnc collection get pricedb", Fixture, NULL, setup, test_gnc_collection_get_pricedb, teardown);
 // GNC_TEST_ADD (suitename, "gnc pricedb get db", Fixture, NULL, setup, test_gnc_pricedb_get_db, teardown);
 // GNC_TEST_ADD (suitename, "num prices helper", Fixture, NULL, setup, test_num_prices_helper, teardown);
+    GNC_TEST_ADD (suitename, "move price", PriceDBFixture, NULL, setup, test_move_price, teardown);
     GNC_TEST_ADD (suitename, "gnc pricedb get num prices", PriceDBFixture, NULL, setup, test_gnc_pricedb_get_num_prices, teardown);
 // GNC_TEST_ADD (suitename, "pricedb equal foreach pricelist", Fixture, NULL, setup, test_pricedb_equal_foreach_pricelist, teardown);
 // GNC_TEST_ADD (suitename, "pricedb equal foreach currencies hash", Fixture, NULL, setup, test_pricedb_equal_foreach_currencies_hash, teardown);

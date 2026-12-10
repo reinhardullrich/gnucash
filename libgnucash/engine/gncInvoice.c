@@ -1305,6 +1305,35 @@ gboolean gncInvoiceAmountPositive (const GncInvoice *invoice)
     }
 }
 
+static Account *
+voucher_card_account (const GncInvoice *invoice)
+{
+    if (gncInvoiceGetOwnerType (invoice) != GNC_OWNER_EMPLOYEE)
+        return NULL;
+    const GncOwner *owner = gncOwnerGetEndOwner (gncInvoiceGetOwner (invoice));
+    return gncEmployeeGetCCard (gncOwnerGetEmployee (owner));
+}
+
+static void
+add_foreign_amount (GHashTable *amounts, const GncInvoice *invoice,
+                    Account *account, gnc_numeric amount)
+{
+    if (!account)
+        return;
+    gnc_commodity *currency = xaccAccountGetCommodity (account);
+    if (gnc_commodity_equal (currency, gncInvoiceGetCurrency (invoice)))
+        return;
+    gnc_numeric *sum = g_hash_table_lookup (amounts, currency);
+    if (sum)
+        *sum = gnc_numeric_add (*sum, amount, GNC_DENOM_AUTO, GNC_HOW_RND_ROUND_HALF_UP);
+    else
+    {
+        sum = g_new (gnc_numeric, 1);
+        *sum = amount;
+        g_hash_table_insert (amounts, currency, sum);
+    }
+}
+
 GHashTable *gncInvoiceGetForeignCurrencies (const GncInvoice *invoice)
 {
     EntryList *entries_iter;
@@ -1314,28 +1343,23 @@ GHashTable *gncInvoiceGetForeignCurrencies (const GncInvoice *invoice)
                                                   NULL, g_free);
     ENTER ("");
 
+    Account *card = voucher_card_account (invoice);
+    if (!gnc_numeric_zero_p (invoice->to_charge_amount))
+        add_foreign_amount (amt_hash, invoice, card, invoice->to_charge_amount);
+
     for (entries_iter = invoice->entries; entries_iter != NULL; entries_iter = g_list_next(entries_iter))
     {
         GncEntry *entry = (GncEntry*)entries_iter->data;
         Account *this_acc;
-        gnc_commodity *account_currency;
         AccountValueList *tt_amts = NULL, *tt_iter;
 
         /* Check entry's account currency */
         this_acc = (is_cust_doc ? gncEntryGetInvAccount (entry) :
                     gncEntryGetBillAccount (entry));
-        account_currency = xaccAccountGetCommodity (this_acc);
-
-        if (this_acc &&
-                !gnc_commodity_equal (gncInvoiceGetCurrency (invoice), account_currency))
-        {
-            gnc_numeric *curr_amt = (gnc_numeric*) g_hash_table_lookup (amt_hash, account_currency);
-            gnc_numeric *entry_amt = (gnc_numeric*) g_new0 (gnc_numeric, 1);
-            *entry_amt = gncEntryGetDocValue (entry, FALSE, is_cust_doc, is_cn);
-            if (curr_amt)
-                *entry_amt = gnc_numeric_add (*entry_amt, *curr_amt, GNC_DENOM_AUTO, GNC_HOW_RND_ROUND_HALF_UP);
-            g_hash_table_insert (amt_hash, account_currency, entry_amt);
-        }
+        gnc_numeric entry_amt = gncEntryGetDocValue (entry, FALSE, is_cust_doc, is_cn);
+        add_foreign_amount (amt_hash, invoice, this_acc, entry_amt);
+        if (card && gncEntryGetBillPayment (entry) == GNC_PAYMENT_CARD)
+            add_foreign_amount (amt_hash, invoice, card, entry_amt);
 
         /* Check currencies of each account in the tax table linked
          * to the current entry */
@@ -1347,19 +1371,7 @@ GHashTable *gncInvoiceGetForeignCurrencies (const GncInvoice *invoice)
         for (tt_iter = tt_amts; tt_iter != NULL; tt_iter = g_list_next(tt_iter))
         {
             GncAccountValue *tt_amt_val = (GncAccountValue*)tt_iter->data;
-            Account *tt_acc = tt_amt_val->account;
-            gnc_commodity *tt_acc_currency = xaccAccountGetCommodity (tt_acc);
-
-            if (tt_acc &&
-                    !gnc_commodity_equal (gncInvoiceGetCurrency (invoice), tt_acc_currency))
-            {
-                gnc_numeric *curr_amt = (gnc_numeric*) g_hash_table_lookup (amt_hash, tt_acc_currency);
-                gnc_numeric *tt_acc_amt = (gnc_numeric*) g_new0 (gnc_numeric, 1);
-                *tt_acc_amt = tt_amt_val->value;
-                if (curr_amt)
-                    *tt_acc_amt = gnc_numeric_add (*tt_acc_amt, *curr_amt, GNC_DENOM_AUTO, GNC_HOW_RND_ROUND_HALF_UP);
-                g_hash_table_insert (amt_hash, tt_acc_currency, tt_acc_amt);
-            }
+            add_foreign_amount (amt_hash, invoice, tt_amt_val->account, tt_amt_val->value);
         }
         gncAccountValueDestroy (tt_amts);
     }
@@ -1454,13 +1466,29 @@ Transaction * gncInvoicePostToAccount (GncInvoice *invoice, Account *acc,
     gboolean is_cn;
     const char *name, *type;
     char *lot_title;
-    Account *ccard_acct = NULL;
-    const GncOwner *owner;
+    Account *ccard_acct;
     int denom = xaccAccountGetCommoditySCU (acc);
     AccountValueList *taxes;
 
     if (!invoice || !acc) return NULL;
     if (gncInvoiceIsPosted (invoice)) return NULL;
+
+    /* Validate required rates before opening a lot or changing any entries. */
+    GHashTable *currencies = gncInvoiceGetForeignCurrencies (invoice);
+    GHashTableIter rates;
+    gpointer currency;
+    g_hash_table_iter_init (&rates, currencies);
+    while (g_hash_table_iter_next (&rates, &currency, NULL))
+    {
+        GNCPrice *price = gncInvoiceGetPrice (invoice, currency);
+        if (!price || !gnc_numeric_positive_p (gnc_price_get_value (price)) ||
+            !gnc_commodity_equal (gnc_price_get_currency (price), invoice->currency))
+        {
+            g_hash_table_unref (currencies);
+            return NULL;
+        }
+    }
+    g_hash_table_unref (currencies);
 
     ENTER ("");
     gncInvoiceBeginEdit (invoice);
@@ -1476,9 +1504,7 @@ Transaction * gncInvoicePostToAccount (GncInvoice *invoice, Account *acc,
     is_cn = gncInvoiceGetIsCreditNote (invoice);
 
     /* Figure out if we need to separate out "credit-card" items */
-    owner = gncOwnerGetEndOwner (gncInvoiceGetOwner (invoice));
-    if (gncInvoiceGetOwnerType (invoice) == GNC_OWNER_EMPLOYEE)
-        ccard_acct = gncEmployeeGetCCard (gncOwnerGetEmployee (owner));
+    ccard_acct = voucher_card_account (invoice);
 
     /* Create a new lot for this invoice */
     lot = gnc_lot_new (book);
@@ -1601,22 +1627,10 @@ Transaction * gncInvoicePostToAccount (GncInvoice *invoice, Account *acc,
                  */
                 if (ccard_acct && gncEntryGetBillPayment (entry) == GNC_PAYMENT_CARD)
                 {
-                    Split *split;
-
                     total = gnc_numeric_sub (total, value, denom,
                                              GNC_HOW_DENOM_EXACT | GNC_HOW_RND_ROUND_HALF_UP);
-
-                    split = xaccMallocSplit (book);
-                    xaccSplitSetMemo (split, gncEntryGetDescription (entry));
-                    /* set action based on book option */
-                    gnc_set_num_action (NULL, split, gncInvoiceGetID (invoice), type);
-                    xaccAccountBeginEdit (ccard_acct);
-                    xaccAccountInsertSplit (ccard_acct, split);
-                    xaccAccountCommitEdit (ccard_acct);
-                    xaccTransAppendSplit (txn, split);
-                    xaccSplitSetBaseValue (split, gnc_numeric_neg (value),
-                                           invoice->currency);
-
+                    gncInvoicePostAddSplit (book, ccard_acct, txn, gnc_numeric_neg (value),
+                                            gncEntryGetDescription (entry), type, invoice);
                 }
 
             }
@@ -1661,25 +1675,14 @@ Transaction * gncInvoicePostToAccount (GncInvoice *invoice, Account *acc,
      */
     if (ccard_acct && !gnc_numeric_zero_p (invoice->to_charge_amount))
     {
-        Split *split = xaccMallocSplit (book);
-
         /* To charge amount is stored in document value. We need balance value here
          * so convert if necessary. */
         gnc_numeric to_charge_bal_amount = (is_cn ? gnc_numeric_neg (invoice->to_charge_amount)
                                             : invoice->to_charge_amount);
 
         PINFO ("Process to_card payment split");
-        /* Set memo. */
-        xaccSplitSetMemo (split, _("Extra to Charge Card"));
-        /* Set action based on book option */
-        gnc_set_num_action (NULL, split, gncInvoiceGetID (invoice), type);
-
-        xaccAccountBeginEdit (ccard_acct);
-        xaccAccountInsertSplit (ccard_acct, split);
-        xaccAccountCommitEdit (ccard_acct);
-        xaccTransAppendSplit (txn, split);
-        xaccSplitSetBaseValue (split, gnc_numeric_neg (to_charge_bal_amount),
-                               invoice->currency);
+        gncInvoicePostAddSplit (book, ccard_acct, txn, gnc_numeric_neg (to_charge_bal_amount),
+                                _("Extra to Charge Card"), type, invoice);
 
         total = gnc_numeric_sub (total, to_charge_bal_amount, denom,
                                  GNC_HOW_DENOM_EXACT | GNC_HOW_RND_ROUND_HALF_UP);

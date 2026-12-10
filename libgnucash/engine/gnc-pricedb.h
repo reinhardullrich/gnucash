@@ -238,6 +238,9 @@ void      gnc_price_unref(GNCPrice *p);
 void gnc_price_begin_edit (GNCPrice *p);
 void gnc_price_commit_edit (GNCPrice *p);
 
+/** Update the indexed fields together when moving a quote. */
+void gnc_price_set_commodity_currency_time (GNCPrice *p, gnc_commodity *commodity,
+                                            gnc_commodity *currency, time64 t);
 void gnc_price_set_commodity(GNCPrice *p, gnc_commodity *c);
 void gnc_price_set_currency(GNCPrice *p, gnc_commodity *c);
 void gnc_price_set_time64(GNCPrice *p, time64 t);

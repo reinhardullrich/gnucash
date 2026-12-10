@@ -1283,7 +1283,7 @@ gnc_invoice_post(InvoiceWindow *iw, struct post_invoice_params *post_params)
     else
         auto_pay = gnc_prefs_get_bool (GNC_PREFS_GROUP_BILL, GNC_PREF_AUTO_PAY);
 
-    gncInvoicePostToAccount (invoice, acc, postdate, ddue, memo, accumulate, auto_pay);
+    post_ok = gncInvoicePostToAccount (invoice, acc, postdate, ddue, memo, accumulate, auto_pay) != NULL;
 
 cleanup:
     gncInvoiceCommitEdit (invoice);

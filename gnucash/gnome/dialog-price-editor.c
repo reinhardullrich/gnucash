@@ -204,23 +204,10 @@ pedit_dialog_replace_found_price (PriceEditDialog *pedit_dialog,
                                   const gnc_commodity *commodity,
                                   const gnc_commodity *currency, time64 t)
 {
-    gboolean price_found = FALSE;
     GNCPrice *test_price = gnc_pricedb_lookup_day_t64 (pedit_dialog->price_db,
                                                        commodity, currency, t);
 
-    if (test_price)
-    {
-        if (pedit_dialog->is_new) // new price
-            price_found = TRUE;
-        else // edit price
-        {
-            if (!gnc_price_equal (test_price, pedit_dialog->price))
-                price_found = TRUE;
-        }
-        gnc_price_unref (test_price);
-    }
-
-    if (price_found)
+    if (test_price && test_price != pedit_dialog->price)
     {
         gint response;
         GtkWidget *dialog;
@@ -242,9 +229,15 @@ pedit_dialog_replace_found_price (PriceEditDialog *pedit_dialog,
         response = gnc_dialog_run (GTK_DIALOG(dialog), GNC_PREF_WARN_PRICE_QUOTES_REPLACE);
         gtk_widget_destroy (dialog);
 
-        if (response == GTK_RESPONSE_CANCEL)
+        if (response != GTK_RESPONSE_YES)
+        {
+            gnc_price_unref (test_price);
             return FALSE;
+        }
+        gnc_pricedb_remove_price (pedit_dialog->price_db, test_price);
     }
+    if (test_price)
+        gnc_price_unref (test_price);
     return TRUE;
 }
 
@@ -300,15 +293,19 @@ gui_to_price (PriceEditDialog *pedit_dialog)
     value = gnc_amount_edit_get_amount
             (GNC_AMOUNT_EDIT (pedit_dialog->price_edit));
 
+    if (gnc_commodity_is_currency (commodity) && !gnc_numeric_positive_p (value))
+    {
+        g_free (name_space);
+        return _("The exchange rate must be greater than zero.");
+    }
+
     // test for existing price on same day
     if (pedit_dialog_replace_found_price (pedit_dialog, commodity, currency, date))
     {
         if (!pedit_dialog->price)
             pedit_dialog->price = gnc_price_create (pedit_dialog->book);
         gnc_price_begin_edit (pedit_dialog->price);
-        gnc_price_set_commodity (pedit_dialog->price, commodity);
-        gnc_price_set_currency (pedit_dialog->price, currency);
-        gnc_price_set_time64 (pedit_dialog->price, date);
+        gnc_price_set_commodity_currency_time (pedit_dialog->price, commodity, currency, date);
         gnc_price_set_source_string (pedit_dialog->price, source);
         gnc_price_set_typestr (pedit_dialog->price, type);
         gnc_price_set_value (pedit_dialog->price, value);
