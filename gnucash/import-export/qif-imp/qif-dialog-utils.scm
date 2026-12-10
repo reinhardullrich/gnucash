@@ -457,7 +457,30 @@
 ;; the category display is similar to the Account display.
 ;; QIF category name, xtn count, then GNUcash account.
 
-(define (qif-dialog:make-category-display qif-files cat-hash gnc-acct-info)
+(define* (qif-dialog:make-category-display qif-files cat-hash gnc-acct-info
+                                           #:optional (accounts (qif-dialog:make-account-display
+                                                                 qif-files (make-hash-table) gnc-acct-info)))
+  ;; Category and account mappings share a namespace in the converted book.
+  (define reserved (make-hash-table))
+  (define (guess-category name types)
+    (let* ((entry (qif-import:guess-acct name types gnc-acct-info))
+           (target (qif-map-entry:gnc-name entry)))
+      (when (hash-ref reserved target)
+        (let* ((kind (if (= (car types) GNC-INCOME-TYPE) (G_ "Income") (G_ "Expenses")))
+               (base (format #f "~a (~a)" target kind)))
+          (let loop ((candidate base) (n 2))
+            (if (hash-ref reserved candidate)
+                (loop (format #f "~a ~a" base n) (1+ n))
+                (qif-map-entry:set-gnc-name! entry candidate)))))
+      entry))
+  (for-each (lambda (entry)
+              (unless (memv (car (qif-map-entry:allowed-types entry)) (list GNC-EXPENSE-TYPE GNC-INCOME-TYPE))
+                (hash-set! reserved (qif-map-entry:gnc-name entry) #t)))
+            accounts)
+  (for-each (lambda (info)
+              (unless (memv (xaccAccountGetType (caddr info)) (list GNC-EXPENSE-TYPE GNC-INCOME-TYPE))
+                (hash-set! reserved (cadr info) #t)))
+            gnc-acct-info)
   ;; first, clear the "display" flags in the cat-hash.  If there's
   ;; nothing to show any more, don't.
   (hash-fold
@@ -476,13 +499,10 @@
           (set! entry (hash-ref cat-hash (qif-cat:name cat)))
           (if (not entry)
               (set! entry
-                    (qif-import:guess-acct (qif-cat:name cat)
-                                           (if (qif-cat:expense-cat cat)
-                                               (list GNC-EXPENSE-TYPE
-                                                     GNC-INCOME-TYPE)
-                                               (list GNC-INCOME-TYPE
-                                                     GNC-EXPENSE-TYPE))
-                                           gnc-acct-info)))
+                    (guess-category (qif-cat:name cat)
+                                    (if (qif-cat:expense-cat cat)
+                                        (list GNC-EXPENSE-TYPE GNC-INCOME-TYPE)
+                                        (list GNC-INCOME-TYPE GNC-EXPENSE-TYPE)))))
           (qif-map-entry:set-description!
            entry (qif-cat:description cat))
           (hash-set! cat-hash (qif-cat:name cat) entry))
@@ -538,15 +558,14 @@
                                                  (not (qif-xtn:payee xtn))
                                                  (equal? (qif-xtn:payee xtn) "")))))
                                (set! entry
-                                     (qif-import:guess-acct
+                                     (guess-category
                                       xtn-cat
                                       (if (gnc-numeric-positive-p
                                            (qif-split:amount split))
                                           (list GNC-INCOME-TYPE
                                                 GNC-EXPENSE-TYPE)
                                           (list GNC-EXPENSE-TYPE
-                                                GNC-INCOME-TYPE))
-                                      gnc-acct-info)))
+                                                GNC-INCOME-TYPE)))))
                            (if entry
                                (begin
                                  (qif-map-entry:set-display?! entry #t)

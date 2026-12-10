@@ -312,7 +312,11 @@
                     (let* ((prior (if (null? saved) imported
                                       (n+ imported (xaccAccountGetBalanceAsOfDate
                                                     saved (1+ (xaccTransGetDate txn))))))
-                           (after (n* prior (caddr event))))
+                           (after (* prior (caddr event)))
+                           (units (* after (xaccAccountGetCommoditySCU acct))))
+                      (unless (and (integer? units) (<= (- (expt 2 63)) units (1- (expt 2 63))))
+                        (throw 'share-precision
+                               (format #f (G_ "Stock split would produce a share quantity that cannot be stored in account ~a.") name)))
                       (xaccTransBeginEdit txn)
                       (xaccSplitSetAmount item after)
                       (xaccSplitSetAmount (cadr event) (n- prior))
@@ -320,6 +324,10 @@
                       (set! imported (n+ imported (nsub after prior))))))))
               (stable-sort (xaccAccountGetSplitList acct) earlier?))))
          split-accounts))
+      (define (stock-split-error)
+        (catch 'share-precision
+          (lambda () (apply-stock-splits!) #f)
+          (lambda (_ message) message)))
       (define (record-stock-split! near far acct ratio)
         (hash-set! split-accounts (gnc-account-get-full-name acct) acct)
         (hash-set! split-ratios (gncTransGetGUID (xaccSplitGetParent near))
@@ -353,6 +361,17 @@
           (lambda (xtn)
             (define (representable? amount)
               (integer? (* amount (gnc-commodity-get-fraction default-currency))))
+            (unless (qif-xtn:security-name xtn)
+              (let ((source (hash-ref qif-acct-map (qif-xtn:from-acct xtn))))
+                (for-each
+                 (lambda (split)
+                   (let ((category (hash-ref qif-cat-map (qif-split:category split))))
+                     (when (and source category (not (qif-split:category-is-account? split))
+                                (not (zero? (qif-split:amount split)))
+                                (equal? (qif-map-entry:gnc-name source) (qif-map-entry:gnc-name category)))
+                       (errorproc (format #f (G_ "Choose a different account for category ~a.") (qif-split:category split)))
+                       (throw 'category-account-conflict))))
+                 (qif-xtn:splits xtn))))
             (unless (and (every (compose representable? qif-split:amount) (qif-xtn:splits xtn))
                          (representable? (or (qif-xtn:commission xtn) 0)))
               (let ((msg (G_ "A split amount cannot be represented in the selected currency.")))
@@ -587,8 +606,12 @@
             (reverse quotes)))))
 
       (when has-stock-splits?
-        (apply-stock-splits!)
-        (set-object-property! new-root 'qif-apply-stock-splits! apply-stock-splits!))
+        (let ((message (stock-split-error)))
+          (when message
+            (errorproc message)
+            (qif-import:qif-to-gnc-undo new-root)
+            (throw 'share-precision)))
+        (set-object-property! new-root 'qif-stock-split-error stock-split-error))
       ;; Finished.
       (if progress-dialog
           (gnc-progress-dialog-set-value progress-dialog 1))

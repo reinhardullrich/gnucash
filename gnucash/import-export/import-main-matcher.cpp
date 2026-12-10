@@ -71,6 +71,8 @@ using StrStrMap = std::unordered_map<std::string,std::string>;
 struct _main_matcher_info
 {
     GtkWidget *main_widget;
+    GtkWidget *assistant_page;
+    unsigned invalid_transfers;
     GtkTreeView *view;
     GNCImportSettings *user_settings;
     int selected_row;
@@ -125,6 +127,7 @@ enum downloaded_cols
     DOWNLOADED_COL_DATA,
     DOWNLOADED_COL_COLOR,
     DOWNLOADED_COL_ENABLE,
+    DOWNLOADED_COL_INVALID_TRANSFER,
     NUM_DOWNLOADED_COLS
 };
 
@@ -769,7 +772,7 @@ gnc_gen_trans_assign_transfer_account (GtkTreeView *treeview,
         switch (gnc_import_TransInfo_get_action (trans_info))
         {
         case GNCImport_ADD:
-            if (!gnc_import_TransInfo_is_balanced (trans_info))
+            if (gnc_import_TransInfo_needs_transfer (trans_info))
             {
                 Account *old_acc  = gnc_import_TransInfo_get_destacc (trans_info);
                 if (*first)
@@ -1372,7 +1375,7 @@ gnc_gen_trans_view_popup_menu (GtkTreeView *treeview,
 
         /* Only allow assigning a destination account for unbalanced transactions */
         if (can_assign_acct)
-            can_assign_acct = !gnc_import_TransInfo_is_balanced (rowinfo.get_trans_info ());
+            can_assign_acct = gnc_import_TransInfo_needs_transfer (rowinfo.get_trans_info ());
 
         /* Only allow updating prices for transactions with a destinatin account set
          * and for which the destination account commodity is different from the
@@ -1591,7 +1594,7 @@ gnc_gen_trans_init_view (GNCImportMainMatcher *info,
                                 G_TYPE_STRING, G_TYPE_BOOLEAN,
                                 G_TYPE_BOOLEAN, G_TYPE_BOOLEAN, G_TYPE_STRING,
                                 GDK_TYPE_PIXBUF, G_TYPE_POINTER, G_TYPE_STRING,
-                                G_TYPE_BOOLEAN);
+                                G_TYPE_BOOLEAN, G_TYPE_BOOLEAN);
     gtk_tree_view_set_model (view, GTK_TREE_MODEL(store));
     g_object_unref (store);
 
@@ -1815,6 +1818,7 @@ gnc_gen_trans_assist_new (GtkWidget *parent,
 {
     GNCImportMainMatcher *info = g_new0 (GNCImportMainMatcher, 1);
     info->main_widget = GTK_WIDGET(parent);
+    info->assistant_page = assistant_page;
 
     /* load the interface */
     GtkBuilder *builder = gtk_builder_new ();
@@ -2015,10 +2019,33 @@ refresh_model_row (GNCImportMainMatcher *gui,
     ro_text = text = NULL;
     const gchar *color = NULL;
     bool show_pixbuf = true;
-    switch (gnc_import_TransInfo_get_action (info))
+    auto action = gnc_import_TransInfo_get_action (info);
+    auto error = action == GNCImport_ADD ? gnc_import_TransInfo_get_transfer_error (info) : nullptr;
+    gboolean was_invalid;
+    gtk_tree_model_get (model, iter, DOWNLOADED_COL_INVALID_TRANSFER, &was_invalid, -1);
+    if (was_invalid != (error != nullptr))
+    {
+        gtk_tree_store_set (store, iter, DOWNLOADED_COL_INVALID_TRANSFER, error != nullptr, -1);
+        if (error)
+            ++gui->invalid_transfers;
+        else
+            --gui->invalid_transfers;
+        if (gui->assistant_page)
+            gtk_assistant_set_page_complete (GTK_ASSISTANT(gui->main_widget), gui->assistant_page,
+                                             gui->invalid_transfers == 0);
+        else
+            gtk_dialog_set_response_sensitive (GTK_DIALOG(gui->main_widget), GTK_RESPONSE_OK,
+                                               gui->invalid_transfers == 0);
+    }
+    switch (action)
     {
     case GNCImport_ADD:
-        if (gnc_import_TransInfo_is_balanced (info))
+        if (error)
+        {
+            ro_text = error;
+            color = get_required_color (gui->colormap, int_required_class);
+        }
+        else if (!gnc_import_TransInfo_needs_transfer (info))
         {
             ro_text = _("New, already balanced");
             color = get_required_color (gui->colormap, int_not_required_class);

@@ -325,10 +325,11 @@ update_account_picker_page (QIFImportWindow * wind, SCM make_display,
     store = GTK_LIST_STORE(gtk_tree_view_get_model (GTK_TREE_VIEW(view)));
 
     /* now get the list of strings to display in the gtk_list_store widget */
-    accts_left = scm_call_3 (make_display,
-                             wind->imported_files,
-                             map_info,
-                             wind->gnc_acct_info);
+    if (view == wind->cat_view)
+        accts_left = scm_call_4 (make_display, wind->imported_files, map_info,
+                                 wind->gnc_acct_info, wind->acct_display_info);
+    else
+        accts_left = scm_call_3 (make_display, wind->imported_files, map_info, wind->gnc_acct_info);
 
     scm_gc_unprotect_object (*display_info);
     *display_info = accts_left;
@@ -3536,9 +3537,20 @@ gnc_ui_qif_import_finish_cb (GtkAssistant *assistant,
 
     /* Merge the imported account tree with the existing one. */
     if (wind->imported_account_tree != SCM_BOOL_F)
-        scm_call_2 (cat_and_merge,
-                   scm_c_eval_string ("(gnc-get-current-root-account)"),
-                   wind->imported_account_tree);
+    {
+        scm_result = scm_call_2 (cat_and_merge, scm_c_eval_string ("(gnc-get-current-root-account)"),
+                                 wind->imported_account_tree);
+        if (scm_is_string (scm_result))
+        {
+            char *message = scm_to_utf8_string (scm_result);
+            gnc_ui_qif_import_convert_undo (wind);
+            wind->load_stop = TRUE;
+            gnc_resume_gui_refresh ();
+            gnc_error_dialog (GTK_WINDOW (assistant), "%s", message);
+            free (message);
+            return;
+        }
+    }
 
     gnc_resume_gui_refresh ();
 

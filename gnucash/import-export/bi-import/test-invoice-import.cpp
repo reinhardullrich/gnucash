@@ -4,6 +4,7 @@
 #include <libguile.h>
 #include <glib/gstdio.h>
 #include "gnc-engine.h"
+#include "gnc-locale-utils.h"
 #include "gnc-ui-util.h"
 #include "gnc-session.h"
 #include "gncCustomer.h"
@@ -35,7 +36,14 @@ TEST(InvoiceImport, InvalidAmountRejectsWholeInvoice)
     };
     append("invalid price", "1", "25", "");
     append("", "2", "25.0O", "");
+    append("control in price", "1", "7\x1f" "5", "");
     append("invalid quantity", "2 units", "25", "");
+    auto group = gnc_localeconv()->mon_thousands_sep;
+    if (*group)
+    {
+        auto wrong = std::string("1") + group + "25";
+        append("invalid grouping", "1", wrong.c_str(), "");
+    }
     append("invalid discount", "2", "25", "5x");
     auto unknown_tax = append("invalid tax", "1", "25", "");
     gtk_list_store_set(store, &unknown_tax, TAXABLE, "yes", TAX_TABLE, "Unknown", -1);
@@ -48,7 +56,7 @@ TEST(InvoiceImport, InvalidAmountRejectsWholeInvoice)
     guint fixed{}, ignored{};
     char type[] = "INVOICE";
     gnc_bi_import_fix_bis(store, &fixed, &ignored, info, type);
-    EXPECT_EQ(7u, ignored);
+    EXPECT_EQ(*group ? 9u : 8u, ignored);
     GtkTreeIter remaining;
     auto model = GTK_TREE_MODEL(store);
     ASSERT_EQ(1, gtk_tree_model_iter_n_children(model, nullptr));
@@ -120,6 +128,16 @@ TEST(InvoiceImport, QuotedRecordsPreserveNotesAndRejectIncompleteInvoices)
         EXPECT_STREQ("first\nsecond", description);
         EXPECT_STREQ("PO \"A\"", notes);
         EXPECT_STREQ("75", price);
+        gtk_list_store_clear(store);
+
+        auto damaged = csv;
+        damaged.replace(csv.find("75"), 2, "7\x1f" "5");
+        ASSERT_TRUE(g_file_set_contents(path, damaged.c_str(), damaged.size(), nullptr));
+        ASSERT_EQ(RESULT_OK, gnc_bi_import_read_file(path, pattern, store, 0, nullptr));
+        ASSERT_TRUE(gtk_tree_model_get_iter_first(model, &iter));
+        g_autofree char *damaged_price = nullptr;
+        gtk_tree_model_get(model, &iter, PRICE, &damaged_price, -1);
+        EXPECT_STREQ("7\x1f" "5", damaged_price);
         gtk_list_store_clear(store);
 
         for (const char* bad_row : {"\"unterminated", "too few columns"})

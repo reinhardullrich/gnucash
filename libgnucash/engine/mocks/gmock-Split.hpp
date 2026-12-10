@@ -78,6 +78,7 @@ public:
     MOCK_CONST_METHOD0(get_reconcile, char());
     MOCK_METHOD1(set_reconcile, void(char));
     MOCK_METHOD1(set_date_reconciled_secs, void(time64));
+    MOCK_METHOD1(set_action, void(const char*));
     MOCK_CONST_METHOD0(get_action, const char *());
     MOCK_CONST_METHOD0(get_other_split, Split *());
     MOCK_CONST_METHOD0(get_parent, Transaction *());

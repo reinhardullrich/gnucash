@@ -982,15 +982,24 @@
        (lambda (xtn)
          (let ((action (qif-xtn:action xtn)) (shares (qif-xtn:num-shares xtn)))
            (cond
+            ((memq action '(div divx))
+             (or (let ((amount (qif-split:amount
+                                (or (qif-xtn:default-split xtn) (car (qif-xtn:splits xtn))))))
+                   (and amount (not (string-null? (string-trim-both amount)))))
+                 (begin
+                   (add-error 'split-amounts
+                              (format #f (G_ "A dividend amount is required for ‘~a’.")
+                                      (or (qif-xtn:payee xtn) "")))
+                   #f)))
             ((eq? action 'stksplit)
              (or (and shares (positive? shares))
                  (begin (add-error 'num-shares (G_ "A stock split requires a positive ratio.")) #f)))
             ((memq action '(buy buyx sell sellx shrsin shrsout reinvint reinvdiv reinvsg
                                 reinvsh reinvmd reinvlg))
-             (or (and shares (not (zero? shares)))
+             (or (and shares (positive? shares))
                  (begin
                    (add-error 'num-shares
-                              (format #f (G_ "A nonzero share quantity is required for ‘~a’.")
+                              (format #f (G_ "A positive share quantity is required for ‘~a’.")
                                       (or (qif-xtn:payee xtn) "")))
                    #f)))
             (else #t))))

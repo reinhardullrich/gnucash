@@ -33,10 +33,12 @@
 
 #include <glib/gi18n.h>
 #include <regex.h>
+#include <limits.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 
 #include "gnc-glib-utils.h"
+#include "gnc-locale-utils.h"
 #include "gnc-date.h"
 #include "gnc-ui.h"
 #include "gnc-ui-util.h"
@@ -83,7 +85,14 @@ store_field(GtkListStore *store, GtkTreeIter *iter, GMatchInfo *match, const cha
         }
         *out = '\0';
     }
-    gtk_list_store_set(store, iter, column, value ? g_strstrip(value) : "", -1);
+    if (value)
+    {
+        if (column != PRICE && column != QUANTITY && column != DISCOUNT)
+            gnc_utf8_strip_invalid(value);
+        if (gnc_utf8_validate(value, -1, NULL))
+            g_strstrip(value);
+    }
+    gtk_list_store_set(store, iter, column, value ? value : "", -1);
 }
 
 static QofLogModule log_module = G_LOG_DOMAIN; //G_LOG_BUSINESS;
@@ -220,9 +229,6 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
             break;
         }
 
-        // Remove the potential XML-prohibited codepoints from the UTF-8 compliant string
-        gnc_utf8_strip_invalid(line_utf8);
-
         // parse the line
         match_info = NULL;	// it seems, that in contrast to documentation, match_info is not always set -> g_match_info_free will segfault
         if (g_regex_match (regexpat, line_utf8, 0, &match_info))
@@ -291,12 +297,77 @@ gnc_bi_import_read_file (const gchar * filename, const gchar * parser_regexp,
 }
 
 
+/* The expression parser discards grouping separators. Check their positions
+ * in each operand before letting it evaluate the expression. */
+static gboolean
+valid_amount_grouping (const gchar *text)
+{
+    const struct lconv *lc = gnc_localeconv();
+    gunichar group = g_utf8_get_char(lc->mon_thousands_sep);
+    if (!group || !g_utf8_strchr(text, -1, group))
+        return TRUE;
+
+    gunichar decimal = g_utf8_get_char(lc->mon_decimal_point);
+    const char *width = lc->mon_grouping;
+    gboolean grouped = FALSE;
+    guint digits = 0;
+    for (const char *p = text + strlen(text); p > text;)
+    {
+        const char *end = p;
+        p = g_utf8_prev_char(p);
+        gunichar c = g_utf8_get_char(p);
+        if (g_unichar_isdigit(c))
+        {
+            digits++;
+            continue;
+        }
+        if (c == group && g_unichar_isspace(c))
+        {
+            /* Spaces may also separate an operand from an operator. */
+            while (p > text && g_utf8_get_char(g_utf8_prev_char(p)) == group)
+                p = g_utf8_prev_char(p);
+            if (p == text || !g_unichar_isdigit(g_utf8_get_char(g_utf8_prev_char(p))) ||
+                !g_unichar_isdigit(g_utf8_get_char(end)))
+                c = 0;
+            else if (g_utf8_next_char(p) != end)
+                return FALSE;
+        }
+        if (c == group)
+        {
+            if (!*width || *width == CHAR_MAX || digits != (guchar)*width)
+                return FALSE;
+            if (width[1]) width++;
+            grouped = TRUE;
+        }
+        else
+        {
+            if (grouped && (c == decimal || !digits ||
+                            (*width != CHAR_MAX && digits > (guchar)*width)))
+                return FALSE;
+            width = lc->mon_grouping;
+            grouped = FALSE;
+        }
+        digits = 0;
+        if (c == '"')
+        {
+            /* Separators in string arguments are not part of an amount. */
+            do
+            {
+                if (p == text) return FALSE;
+                p = g_utf8_prev_char(p);
+            } while (*p != '"');
+        }
+    }
+    return !grouped || (digits && (*width == CHAR_MAX || digits <= (guchar)*width));
+}
+
 /* Keep the exact result so creating the entry never evaluates an expression twice. */
 static gboolean
 parse_entry_field (GtkListStore *store, GtkTreeIter *iter, gint column, const gchar *text)
 {
     gnc_numeric result;
-    if (!*text || !gnc_exp_parser_parse (text, &result, NULL))
+    if (!*text || !gnc_utf8_validate(text, -1, NULL) || !valid_amount_grouping(text) ||
+        !gnc_exp_parser_parse (text, &result, NULL))
         return FALSE;
     g_autofree gchar *number = gnc_numeric_to_string (result);
     gtk_list_store_set (store, iter, column, number, -1);

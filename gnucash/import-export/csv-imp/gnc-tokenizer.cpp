@@ -107,7 +107,15 @@ GncTokenizer::current_file()
 void
 GncTokenizer::encoding(const std::string& encoding)
 {
-    auto decoded = boost::locale::conv::to_utf<char>(m_raw_contents, encoding);
+    std::string decoded;
+    try
+    {
+        decoded = boost::locale::conv::to_utf<char>(m_raw_contents, encoding, boost::locale::conv::stop);
+    }
+    catch (const boost::locale::conv::conversion_error&)
+    {
+        throw std::range_error(_("The file contains bytes that are invalid in the selected encoding."));
+    }
     if (decoded.find('\0') != std::string::npos)
         throw std::range_error(_("The file contains a NUL character in the selected encoding."));
     m_utf8_contents = std::move(decoded);

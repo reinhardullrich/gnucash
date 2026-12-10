@@ -408,6 +408,16 @@
   (test-equal "bank payment requires an amount" #f (parse "LFees"))
   (test-equal "explicit zero bank payment" '(0) (parse "T0"))
   (test-equal "negative split ratio" #f (parse "NStkSplit\nYExample\nQ-20" #:type "Invst"))
+  (test-equal "purchase with negative quantity" #f
+    (parse "NBuy\nYExample\nQ-4\nI25\nT100" #:type "Invst"))
+  (test-equal "dividend without amount" #f
+    (parse "NDiv\nYExample" #:type "Invst"))
+  (test-equal "blank dividend amount" #f
+    (parse "NDiv\nYExample\nT " #:type "Invst"))
+  (test-equal "transferred dividend without amount" #f
+    (parse "NDivX\nYExample\nL[Bank]" #:type "Invst"))
+  (test-equal "explicit zero dividend" '(0)
+    (parse "NDiv\nYExample\nT0" #:type "Invst"))
   (test-equal "trade without a share quantity" #f
     (parse "NBuy\nYExample\nI25\nT100" #:type "Invst"))
   (test-equal "transfer of four shares at 25 without a cash total" '(100)

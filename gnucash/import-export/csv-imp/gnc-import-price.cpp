@@ -302,6 +302,8 @@ bool GncPriceImport::enable_escape() { return m_settings.m_enable_escape; }
 
 void GncPriceImport::settings (const CsvPriceImpSettings& settings)
 {
+    // Check the preset encoding before changing the importer settings.
+    m_tokenizer->encoding(settings.m_encoding);
     /* First apply file format as this may recreate the tokenizer */
     file_format (settings.m_file_format);
     /* Only then apply the other settings */

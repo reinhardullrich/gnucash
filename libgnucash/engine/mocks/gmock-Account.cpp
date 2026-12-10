@@ -59,6 +59,13 @@ xaccAccountGetCommodity(const Account *account)
     return mockaccount ? mockaccount->get_commodity() : nullptr;
 }
 
+int
+xaccAccountGetCommoditySCU (const Account *account)
+{
+    auto mockaccount = gnc_mockaccount(account);
+    return mockaccount ? mockaccount->get_commodity_scu() : 0;
+}
+
 gint
 xaccAccountForEachTransaction(const Account *acc, TransactionCallback proc,
                               void *data)

@@ -235,6 +235,40 @@ TEST_F(ImportBackendTest, AddPreservesExplicitReconciliation)
     gnc_import_TransInfo_delete(info);
 }
 
+TEST_F(ImportBackendTest, LateTransferAccountPreservesImportedSplit)
+{
+    using namespace testing;
+    auto book = static_cast<TestEnvironment*>(env)->m_book;
+    auto transfer = new MockSplit();
+    ON_CALL(*m_trans, get_split(0)).WillByDefault(Return(m_split));
+    ON_CALL(*m_trans, get_imbalance_value()).WillByDefault(Return(gnc_numeric_create(75, 1)));
+    ON_CALL(*m_dest_acc, get_book()).WillByDefault(Return(book));
+    ON_CALL(*m_dest_acc, get_commodity_scu()).WillByDefault(Return(100));
+    auto info = gnc_import_TransInfo_new(m_trans, m_import_acc);
+    gnc_import_TransInfo_set_action(info, GNCImport_ADD);
+    GNCImportLastSplitInfo extra{{0, 0}, "PAY", "Rent for May", {-65, 1}, nullptr, YREC, 100000};
+    gnc_import_TransInfo_set_last_split_info(info, &extra);
+    EXPECT_FALSE(gnc_import_process_trans_item(m_import_acc, info));
+    gnc_import_TransInfo_set_destacc(info, m_dest_acc, false);
+    EXPECT_FALSE(gnc_import_process_trans_item(m_import_acc, info));
+    EXPECT_TRUE(gnc_numeric_equal(gnc_import_TransInfo_get_dest_amount(info), extra.amount));
+    gnc_import_TransInfo_delete(info);
+
+    extra.amount = {-75, 1};
+    info = gnc_import_TransInfo_new(m_trans, m_import_acc);
+    gnc_import_TransInfo_set_action(info, GNCImport_ADD);
+    gnc_import_TransInfo_set_last_split_info(info, &extra);
+    gnc_import_TransInfo_set_destacc(info, m_dest_acc, false);
+    EXPECT_CALL(*book, malloc_split()).WillOnce(Return(transfer));
+    EXPECT_CALL(*transfer, set_action(StrEq("PAY")));
+    EXPECT_CALL(*transfer, set_memo(StrEq("Rent for May")));
+    EXPECT_CALL(*transfer, set_reconcile(YREC));
+    EXPECT_CALL(*transfer, set_date_reconciled_secs(100000));
+    EXPECT_TRUE(gnc_import_process_trans_item(m_import_acc, info));
+    gnc_import_TransInfo_delete(info);
+    transfer->free();
+}
+
 //! Test for function gnc_import_TransInfo_new()
 TEST_F(ImportBackendTest, CreateTransInfo)
 {

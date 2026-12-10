@@ -747,7 +747,7 @@ void GncPreSplit::create_split (std::shared_ptr<DraftTransaction> draft_trans)
     }
     else if (gnc_commodity_equiv(trans_curr, acct_comm))
             value = amount;
-    else if (tamount)
+    else if (tamount && taccount && gnc_commodity_equiv(trans_curr, xaccAccountGetCommodity(taccount)))
         value = -*tamount;
     else if (m_price)
         value = amount * *m_price;
@@ -793,7 +793,8 @@ void GncPreSplit::create_split (std::shared_ptr<DraftTransaction> draft_trans)
             tamount = tvalue;
         else if (tamount)
             ; // Nothing to do, was already calculated
-        else if (m_price)
+        else if (m_price && (gnc_commodity_equiv(trans_curr, xaccAccountGetCommodity(account)) ||
+                             gnc_commodity_equiv(acct_comm, xaccAccountGetCommodity(account))))
             tamount = tvalue * m_price->inv();
         else
         {
@@ -907,22 +908,24 @@ void GncPreSplit::validate_amounts(ErrMap& errors, const StrVec& fields,
         check_precision(T::TAMOUNT, m_tamount, m_tamount_neg, xaccAccountGetCommoditySCU(*m_taccount));
     if (currency)
     {
-        if (m_taccount && gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_taccount)) &&
-            (m_tamount || m_tamount_neg))
-        {
-            const bool explicit_value = m_value || m_value_neg;
-            if (explicit_value || (m_account && gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_account))))
-            {
-                auto net = [](const auto& pos, const auto& neg) {
-                    return gnc_numeric_sub(pos.value_or(GncNumeric{}), neg.value_or(GncNumeric{}),
-                                           GNC_DENOM_AUTO, GNC_HOW_DENOM_REDUCE | GNC_HOW_RND_NEVER);
-                };
-                auto value = explicit_value ? net(m_value, m_value_neg) : net(m_amount, m_amount_neg);
-                auto transfer = net(m_tamount, m_tamount_neg);
-                if (!gnc_numeric_equal(transfer, gnc_numeric_neg(value)))
-                    errors.emplace(T::TAMOUNT, _("The transfer amount does not balance the transaction value."));
-            }
-        }
+        auto net = [](const auto& pos, const auto& neg) {
+            return gnc_numeric_sub(pos.value_or(GncNumeric{}), neg.value_or(GncNumeric{}),
+                                   GNC_DENOM_AUTO, GNC_HOW_DENOM_REDUCE | GNC_HOW_RND_NEVER);
+        };
+        const bool same_currency = m_account && gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_account));
+        const bool explicit_value = m_value || m_value_neg;
+        auto amount = net(m_amount, m_amount_neg);
+        auto value = explicit_value ? net(m_value, m_value_neg) : amount;
+        if (same_currency && explicit_value && !gnc_numeric_equal(amount, value))
+            errors.emplace(T::VALUE, _("Amount and value must agree for a split in the transaction currency."));
+        if ((explicit_value || same_currency) && m_taccount && (m_tamount || m_tamount_neg) &&
+            gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_taccount)) &&
+            !gnc_numeric_equal(net(m_tamount, m_tamount_neg), gnc_numeric_neg(value)))
+            errors.emplace(T::TAMOUNT, _("The transfer amount does not balance the transaction value."));
+        if (m_account && !same_currency && !explicit_value && !m_price && (m_tamount || m_tamount_neg) &&
+            (!m_taccount || !gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_taccount))))
+            errors.emplace(m_taccount ? T::VALUE : T::TACCOUNT,
+                           _("Provide a value or a price in the transaction currency, or select a transfer account in that currency."));
         auto fraction = gnc_commodity_get_fraction(currency);
         if (!m_value && !m_value_neg && m_account &&
             gnc_commodity_equiv(currency, xaccAccountGetCommodity(*m_account)))

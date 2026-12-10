@@ -175,8 +175,55 @@ TEST_F(GncImpPropsTxTest, RejectConflictingTransferAmount)
     };
     EXPECT_TRUE(check("-65").count(T::TAMOUNT));
     EXPECT_TRUE(check("-75").empty());
+    split.set(T::VALUE, "65");
+    EXPECT_TRUE(check("-65").count(T::VALUE));
+    split.set(T::VALUE, "75");
+    EXPECT_TRUE(check("-75").empty());
     xaccAccountBeginEdit(account);
     xaccAccountDestroy(account);
+}
+
+TEST_F(GncImpPropsTxTest, ThreeCurrencyTransferUsesSourcePrice)
+{
+    using T = GncTransPropType;
+    gnc_engine_init(0, nullptr);
+    auto book = gnc_get_current_book();
+    auto table = gnc_commodity_table_get_table(book);
+    auto eur = gnc_commodity_table_lookup(table, "CURRENCY", "EUR");
+    auto make_account = [&](const char* name, const char* currency) {
+        auto acct = xaccMallocAccount(book);
+        xaccAccountSetName(acct, name);
+        xaccAccountSetCommodity(acct, gnc_commodity_table_lookup(table, "CURRENCY", currency));
+        gnc_account_append_child(gnc_book_get_root_account(book), acct);
+        return acct;
+    };
+    auto usd = make_account("USD source", "USD");
+    auto gbp = make_account("GBP destination", "GBP");
+    auto pre = std::make_shared<GncPreTrans>(0, false);
+    GncPreSplit split(0, 1);
+    split.set_pre_trans(pre);
+    split.set_account(usd);
+    split.set(T::TACCOUNT, "GBP destination");
+    split.set(T::AMOUNT, "120");
+    split.set(T::TAMOUNT, "-100");
+    ErrMap errors;
+    split.validate_amounts(errors, {}, {}, eur);
+    EXPECT_TRUE(errors.count(T::VALUE));
+    split.set(T::PRICE, "1.10");
+    auto tx = xaccMallocTransaction(book);
+    xaccTransBeginEdit(tx);
+    xaccTransSetCurrency(tx, eur);
+    auto draft = std::make_shared<DraftTransaction>(tx);
+    split.create_split(draft);
+    EXPECT_EQ(GncNumeric(132), GncNumeric(xaccSplitGetValue(xaccTransGetSplit(tx, 0))));
+    EXPECT_EQ(GncNumeric(-100), GncNumeric(xaccSplitGetAmount(xaccTransGetSplit(tx, 1))));
+    xaccTransCommitEdit(tx);
+    draft.reset();
+    for (auto acct : {usd, gbp})
+    {
+        xaccAccountBeginEdit(acct);
+        xaccAccountDestroy(acct);
+    }
 }
 
 TEST_F(GncImpPropsTxTest, ExactPriceStored)

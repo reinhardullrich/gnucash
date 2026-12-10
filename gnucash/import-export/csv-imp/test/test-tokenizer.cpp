@@ -126,6 +126,15 @@ TEST_F (GncTokenizerTest, RejectDecodedNul)
     EXPECT_EQ("1,2", get_utf8_contents(csv_tok));
 }
 
+TEST_F (GncTokenizerTest, RejectInvalidEncodingWithoutLosingCurrencySymbol)
+{
+    set_raw_contents("\xa3" "75");
+    csv_tok->encoding("ISO-8859-1");
+    EXPECT_THROW(csv_tok->encoding("UTF-8"), std::range_error);
+    EXPECT_EQ("£75", get_utf8_contents(csv_tok));
+    EXPECT_EQ("ISO-8859-1", csv_tok->encoding());
+}
+
 TEST_F (GncTokenizerTest, tokenize_from_csv_file)
 {
 

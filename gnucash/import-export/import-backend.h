@@ -264,6 +264,12 @@ gnc_import_TransInfo_get_dest_amount (const GNCImportTransInfo *info);
 gnc_numeric
 gnc_import_TransInfo_get_dest_value (const GNCImportTransInfo *info);
 
+/** Returns whether the importer still needs to create a transfer split. */
+gboolean gnc_import_TransInfo_needs_transfer (const GNCImportTransInfo *info);
+
+/** Returns a translated error if adding the balancing split would lose imported data. */
+const char *gnc_import_TransInfo_get_transfer_error (const GNCImportTransInfo *info);
+
 /** Sets additional parameters to be used to generate the closing split */
 void
 gnc_import_TransInfo_set_last_split_info (GNCImportTransInfo *info,

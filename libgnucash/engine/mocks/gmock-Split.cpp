@@ -155,6 +155,13 @@ xaccSplitGetAction (const Split *split)
     return mocksplit ? mocksplit->get_action() : "";
 }
 
+void
+xaccSplitSetAction (Split *split, const char *action)
+{
+    ASSERT_TRUE(GNC_IS_MOCKSPLIT(split));
+    gnc_mocksplit(split)->set_action(action);
+}
+
 Split *
 xaccSplitGetOtherSplit (const Split *split)
 {

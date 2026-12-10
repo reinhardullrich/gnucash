@@ -121,7 +121,7 @@
          (stocks (make-hash-table)))
     (hash-set! stocks "Example" (gnc-commodity-table-insert table
       (gnc-commodity-new book "Example" "NASDAQ" "EX" "" 10000)))
-    (define (convert records)
+    (define* (convert records #:optional (header "!Account\nNBroker\nTInvst\n^\n!Type:Invst\n"))
       (let* ((file (make-qif-file))
              (port (mkstemp! (string-copy "qif-investment-XXXXXX")))
              (path (port-filename port))
@@ -130,7 +130,7 @@
              (memos (make-hash-table)))
         (dynamic-wind
           (lambda ()
-            (display "!Account\nNBroker\nTInvst\n^\n!Type:Invst\n" port)
+            (display header port)
             (display records port)
             (close-port port))
           (lambda ()
@@ -143,6 +143,14 @@
                    (qif-import:qif-to-gnc (list file) accts categories memos stocks
                                           (gnc-commodity-get-printname eur) #\n #f))))
           (lambda () (delete-file path)))))
+    (let ((fee-root (convert "D12/20/2025\nPFee\nT-12\nLBank\n^\nD12/21/2025\nPFee\nT-12\nLBank\n^\n"
+                             "!Account\nNBank\nTBank\n^\n!Type:Bank\n")))
+      (test-equal "fees in a category named after the bank reduce its balance" -24
+        (xaccAccountGetBalance (gnc-account-lookup-by-name fee-root "Bank")))
+      (qif-import:qif-to-gnc-undo fee-root))
+    (test-equal "reject a reverse split smaller than the account's share precision" 'share-precision
+      (convert (string-append "D12/15/2025\nNBuy\nYExample\nQ0.0001\nT10\n^\n"
+                              "D12/20/2025\nNStkSplit\nYExample\nQ5\n^\n")))
     (let ((buy "D12/15/2025\nNBuy\nYExample\nQ4\nI25\nT100\n^\n")
           (split "D12/20/2025\nNStkSplit\nYExample\nQ20\n^\n"))
       (let* ((quotes "!Type:Prices\n\"EX\",71,\"12/30/2025\"\n^\n")

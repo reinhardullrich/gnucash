@@ -859,7 +859,17 @@ CsvImpTransAssist::preview_settings_load ()
     if (!preset)
         return;
 
-    tx_imp->settings (*preset);
+    try
+    {
+        tx_imp->settings (*preset);
+    }
+    catch (const std::exception& err)
+    {
+        gtk_combo_box_set_active (settings_combo, -1);
+        gnc_error_dialog (GTK_WINDOW (csv_imp_asst), "%s", err.what());
+        preview_refresh ();
+        return;
+    }
     if (preset->m_load_error)
         gnc_error_dialog (GTK_WINDOW (csv_imp_asst),
             "%s", _("There were problems reading some saved settings, continuing to load.\n"

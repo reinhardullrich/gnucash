@@ -106,6 +106,7 @@ struct _transactioninfo
     /* Extra data we can use to build the balancing split. It may be passed on by the
      * code that calls the generic importer */
     gnc_numeric lsplit_price;
+    gnc_commodity *lsplit_price_commodity;
     char *lsplit_action;
     char *lsplit_memo;
     char *void_reason;
@@ -223,11 +224,9 @@ void gnc_import_TransInfo_set_destacc (GNCImportTransInfo *info,
     info->dest_acc = acc;
     info->dest_acc_selected_manually = selected_manually;
 
-    /* Store the mapping to the other account in the MatchMap. */
-    if (selected_manually)
-        matchmap_store_destination (nullptr, info, false);
-
     trans_info_calculate_dest_amount (info);
+    if (selected_manually && !gnc_import_TransInfo_get_transfer_error (info))
+        matchmap_store_destination (nullptr, info, false);
 }
 
 gboolean
@@ -256,6 +255,9 @@ gnc_numeric
 gnc_import_TransInfo_get_price (const GNCImportTransInfo *info)
 {
     g_assert (info);
+    if (info->lsplit_price_commodity && info->dest_acc &&
+        !gnc_commodity_equiv(info->lsplit_price_commodity, xaccAccountGetCommodity(info->dest_acc)))
+        return gnc_numeric_error(GNC_ERROR_ARG);
     return info->lsplit_price;
 }
 
@@ -265,6 +267,7 @@ gnc_import_TransInfo_set_price (GNCImportTransInfo *info,
 {
     g_assert (info);
     info->lsplit_price = lprice;
+    info->lsplit_price_commodity = info->dest_acc ? xaccAccountGetCommodity(info->dest_acc) : nullptr;
     /* if a valid price is explicitly set, assume the user wants to
      * use it to calculate balance split amount.
      * Ensure this gets recalculated */
@@ -289,6 +292,44 @@ gnc_import_TransInfo_get_dest_value (const GNCImportTransInfo *info)
     return info->lsplit_value;
 }
 
+gboolean
+gnc_import_TransInfo_needs_transfer (const GNCImportTransInfo *info)
+{
+    // A zero-value transaction may still have a second quantity or memo to import.
+    return !gnc_import_TransInfo_is_balanced (info) ||
+           ((info->lsplit_amount_selected_manually || info->lsplit_memo || info->lsplit_action ||
+             info->lsplit_rec_state) && !xaccTransGetSplit (info->trans, 1));
+}
+
+const char *
+gnc_import_TransInfo_get_transfer_error (const GNCImportTransInfo *info)
+{
+    if (!gnc_import_TransInfo_needs_transfer (info))
+        return nullptr;
+    if (!info->dest_acc)
+    {
+        if (info->lsplit_memo || info->lsplit_action || info->lsplit_rec_state ||
+            (info->lsplit_amount_selected_manually && (gnc_numeric_zero_p (info->lsplit_value) ||
+                                                      !gnc_numeric_equal (info->lsplit_amount, info->lsplit_value))))
+            return _("Select a transfer account to preserve the imported split details.");
+        return nullptr;
+    }
+    if (!info->lsplit_amount_selected_manually &&
+        info->lsplit_price_commodity && gnc_numeric_check(gnc_import_TransInfo_get_price(info)) &&
+        !gnc_commodity_equiv(xaccTransGetCurrency(info->trans), xaccAccountGetCommodity(info->dest_acc)))
+        return _("Enter an exchange rate for the transfer account's commodity.");
+    if (info->lsplit_amount_selected_manually)
+    {
+        if (gnc_commodity_equiv (xaccTransGetCurrency (info->trans), xaccAccountGetCommodity (info->dest_acc)) &&
+            !gnc_numeric_equal (info->lsplit_amount, info->lsplit_value))
+            return _("The imported transfer amount does not balance in this account's currency.");
+        if (gnc_numeric_check (gnc_numeric_convert (info->lsplit_amount, xaccAccountGetCommoditySCU (info->dest_acc),
+                                                    GNC_HOW_RND_NEVER)))
+            return _("The transfer account cannot store the imported amount at its precision.");
+    }
+    return nullptr;
+}
+
 void
 gnc_import_TransInfo_set_last_split_info (GNCImportTransInfo *info,
                                           GNCImportLastSplitInfo *lsplit)
@@ -297,6 +338,12 @@ gnc_import_TransInfo_set_last_split_info (GNCImportTransInfo *info,
     if (lsplit)
     {
         info->lsplit_price = lsplit->price;
+        if (!gnc_numeric_check(lsplit->price))
+        {
+            auto source = xaccAccountGetCommodity(xaccSplitGetAccount(info->first_split));
+            if (!gnc_commodity_equiv(source, xaccTransGetCurrency(info->trans)))
+                info->lsplit_price_commodity = source;
+        }
         info->lsplit_action = g_strdup(lsplit->action);
         info->lsplit_memo = g_strdup(lsplit->memo);
         if (gnc_numeric_check (lsplit->amount) == 0)
@@ -311,6 +358,7 @@ gnc_import_TransInfo_set_last_split_info (GNCImportTransInfo *info,
             info->dest_acc = lsplit->account;
         info->lsplit_rec_state = lsplit->rec_state;
         info->lsplit_rec_date = lsplit->rec_date;
+        trans_info_calculate_dest_amount (info);
     }
 }
 
@@ -882,8 +930,10 @@ gnc_import_process_trans_item (Account *base_acc,
     case GNCImport_SKIP:
         return false;
     case GNCImport_ADD:
+        if (gnc_import_TransInfo_get_transfer_error (trans_info))
+            return false;
         /* Transaction gets imported. */
-        if (!gnc_import_TransInfo_is_balanced(trans_info)
+        if (gnc_import_TransInfo_needs_transfer (trans_info)
                 && gnc_import_TransInfo_get_destacc(trans_info))
         {
             /* Create the 'other' split. */
@@ -893,7 +943,18 @@ gnc_import_process_trans_item (Account *base_acc,
             xaccTransAppendSplit (trans, split);
             xaccAccountInsertSplit (acct, split);
             xaccSplitSetValue (split, trans_info->lsplit_value);
-            if (!gnc_numeric_zero_p (trans_info->lsplit_amount))
+            if (trans_info->lsplit_memo)
+                xaccSplitSetMemo (split, trans_info->lsplit_memo);
+            if (trans_info->lsplit_action)
+                xaccSplitSetAction (split, trans_info->lsplit_action);
+            if (trans_info->lsplit_rec_state && trans_info->lsplit_rec_state != NREC &&
+                trans_info->lsplit_rec_state != VREC)
+            {
+                xaccSplitSetReconcile (split, trans_info->lsplit_rec_state);
+                if (trans_info->lsplit_rec_date)
+                    xaccSplitSetDateReconciledSecs (split, trans_info->lsplit_rec_date);
+            }
+            if (trans_info->lsplit_amount_selected_manually || !gnc_numeric_zero_p (trans_info->lsplit_amount))
                 xaccSplitSetAmount (split, trans_info->lsplit_amount);
             else
             {
@@ -1094,17 +1155,12 @@ static void trans_info_calculate_dest_amount (GNCImportTransInfo *info)
         auto tcurr = xaccTransGetCurrency(info->trans);
         auto dcurr = xaccAccountGetCommodity(info->dest_acc);
 
-        if (gnc_numeric_zero_p(info->lsplit_value))
+        if (gnc_numeric_zero_p(info->lsplit_value) || info->lsplit_amount_selected_manually)
             return;
 
         if (gnc_commodity_equiv(tcurr, dcurr))
             info->lsplit_amount = info->lsplit_value;
-        else if (info->lsplit_amount_selected_manually &&
-                 gnc_numeric_check(info->lsplit_amount) == 0)
-        {
-            /* Nothing to do, user has provided amount already */
-        }
-        else if (gnc_numeric_check(info->lsplit_price) == 0)
+        else if (gnc_numeric_check(gnc_import_TransInfo_get_price(info)) == 0)
         {
             /* We are in a multi currency situation and have a valid price
              * Reminder: value = amount * price => amount = value / price */
