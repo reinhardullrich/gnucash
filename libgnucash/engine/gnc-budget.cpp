@@ -465,6 +465,27 @@ gnc_budget_get_guid(const GncBudget* budget)
     return qof_instance_get_guid(QOF_INSTANCE(budget));
 }
 
+/* Amounts and notes are stored in per-account frames, including accounts
+ * whose values haven't yet been read into acct_map. */
+static void
+truncate_period_slots (KvpFrame* accounts, guint num_periods)
+{
+    accounts->for_each_slot_temp ([num_periods](const char* key, KvpValue* value)
+    {
+        GncGUID guid;
+        if (!string_to_guid (key, &guid) || value->get_type () != KvpValue::Type::FRAME)
+            return;
+        auto periods = value->get<KvpFrame*> ();
+        for (const auto& period : periods->get_keys ())
+        {
+            guint64 index;
+            if (g_ascii_string_to_unsigned (period.c_str (), 10, num_periods, G_MAXUINT,
+                                            &index, nullptr))
+                delete periods->set ({period}, nullptr);
+        }
+    });
+}
+
 void
 gnc_budget_set_num_periods(GncBudget* budget, guint num_periods)
 {
@@ -477,6 +498,14 @@ gnc_budget_set_num_periods(GncBudget* budget, guint num_periods)
     if ( priv->num_periods == num_periods ) return;
 
     gnc_budget_begin_edit(budget);
+    if (num_periods < priv->num_periods)
+    {
+        auto slots = QOF_INSTANCE (budget)->kvp_data;
+        truncate_period_slots (slots, num_periods);
+        auto notes = slots->get_slot ({GNC_BUDGET_NOTES_PATH});
+        if (notes && notes->get_type () == KvpValue::Type::FRAME)
+            truncate_period_slots (notes->get<KvpFrame*> (), num_periods);
+    }
     priv->num_periods = num_periods;
     std::for_each (priv->acct_map.begin(), priv->acct_map.end(),
                    [num_periods](auto& it){ it.second.resize(num_periods); });

@@ -414,6 +414,11 @@ test_dbi_store_and_reload (Fixture* fixture, gconstpointer pData)
     gnc_budget_set_account_period_note (budget, account, 0, "Service");
     gnc_budget_set_account_period_note (budget, account, 1, "Awaiting quote");
 
+    gnc_budget_set_account_period_value (budget, account, 2, gnc_numeric_create (8455, 100));
+    gnc_budget_set_account_period_note (budget, account, 2, "Removed period");
+    gnc_budget_set_num_periods (budget, 2);
+    gnc_budget_set_num_periods (budget, 3);
+
     // Save the session data
     auto book2{qof_book_new()};
     auto session_2 = qof_session_new (book2);
@@ -443,6 +448,8 @@ test_dbi_store_and_reload (Fixture* fixture, gconstpointer pData)
     g_assert_nonnull (loaded_account);
     g_assert_cmpstr (gnc_budget_get_account_period_note (loaded_budget, loaded_account, 0), ==, "Service");
     g_assert_cmpstr (gnc_budget_get_account_period_note (loaded_budget, loaded_account, 1), ==, "Awaiting quote");
+    g_assert_false (gnc_budget_is_account_period_value_set (loaded_budget, loaded_account, 2));
+    g_assert_null (gnc_budget_get_account_period_note (loaded_budget, loaded_account, 2));
     // Compare with the original data
     compare_books (qof_session_get_book (session_2),
                    qof_session_get_book (session_3));

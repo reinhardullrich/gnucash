@@ -1248,6 +1248,28 @@ budget_total_col_source (Account *account, GtkTreeViewColumn *col,
     return g_strdup (amtbuff);
 }
 
+/* A prefix is useful to the expression parser, but a budget entry must
+ * consume the whole field before it can replace an existing value. */
+gboolean
+gnc_budget_view_parse_amount (GtkWindow *parent, const gchar *text, gnc_numeric *amount)
+{
+    gchar *end;
+    if (xaccParseAmount (text, TRUE, amount, &end))
+    {
+        while (g_unichar_isspace (g_utf8_get_char (text)))
+            text = g_utf8_next_char (text);
+        /* xaccParseAmount leaves end on the closing accounting parenthesis. */
+        if (*text == '(' && *end == ')')
+            ++end;
+        while (g_unichar_isspace (g_utf8_get_char (end)))
+            end = g_utf8_next_char (end);
+        if (!*end)
+            return TRUE;
+    }
+    gnc_error_dialog (parent, "%s", _("Enter a complete amount using your locale's decimal and thousands separators."));
+    return FALSE;
+}
+
 /** \brief Function to perform actions if an account has been edited
      (e.g. when removing or adding data values).
 
@@ -1267,10 +1289,6 @@ budget_col_edited (Account *account, GtkTreeViewColumn *col,
     if (qof_book_is_readonly (gnc_get_current_book ()))
         return;
 
-    if (!xaccParseAmount (new_text, TRUE, &numeric, NULL) &&
-                !(new_text && *new_text == '\0'))
-        return;
-
     period_num = GPOINTER_TO_UINT(g_object_get_data (G_OBJECT(col), "period_num"));
 
     budget_view = GNC_BUDGET_VIEW(g_object_get_data (G_OBJECT(col), "budget_view"));
@@ -1280,6 +1298,9 @@ budget_col_edited (Account *account, GtkTreeViewColumn *col,
         gnc_budget_unset_account_period_value (priv->budget, account, period_num);
     else
     {
+        GtkWindow *parent = GTK_WINDOW (gtk_widget_get_toplevel (GTK_WIDGET (budget_view)));
+        if (!gnc_budget_view_parse_amount (parent, new_text, &numeric))
+            return;
         if (gnc_reverse_balance (account))
             numeric = gnc_numeric_neg (numeric);
         gnc_budget_set_account_period_value (priv->budget, account, period_num,

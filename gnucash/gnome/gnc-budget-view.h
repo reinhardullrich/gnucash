@@ -66,6 +66,7 @@ void gnc_budget_view_refresh (GncBudgetView *budget_view);
 void gnc_budget_view_delete_budget (GncBudgetView *budget_view);
 void gnc_budget_view_save_account_filter (GncBudgetView *budget_view);
 gboolean gnc_budget_view_restore (GncBudgetView *budget_view, GKeyFile *key_file, const gchar *group_name);
+gboolean gnc_budget_view_parse_amount (GtkWindow *parent, const gchar *text, gnc_numeric *amount);
 GtkTreeSelection* gnc_budget_view_get_selection (GncBudgetView *budget_view);
 Account* gnc_budget_view_get_account_from_path (GncBudgetView *budget_view, GtkTreePath *path);
 GList* gnc_budget_view_get_selected_accounts (GncBudgetView *budget_view);

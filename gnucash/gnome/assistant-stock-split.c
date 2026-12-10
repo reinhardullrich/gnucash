@@ -356,15 +356,42 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
              (GNC_AMOUNT_EDIT (info->distribution_edit));
     g_return_if_fail (!gnc_numeric_zero_p (amount));
 
+    date = gnc_date_edit_get_date (GNC_DATE_EDIT (info->date_edit));
+    gnc_commodity *currency = gnc_default_currency ();
+    gnc_numeric cash = gnc_amount_edit_get_amount (GNC_AMOUNT_EDIT (info->cash_edit));
+    gnc_numeric income_amount = gnc_numeric_zero ();
+    Account *asset = NULL, *income = NULL;
+    if (gnc_numeric_positive_p (cash))
+    {
+        asset = gnc_tree_view_account_get_selected_account (GNC_TREE_VIEW_ACCOUNT (info->asset_tree));
+        income = gnc_tree_view_account_get_selected_account (GNC_TREE_VIEW_ACCOUNT (info->income_tree));
+        g_return_if_fail (asset && income);
+        currency = xaccAccountGetCommodity (asset);
+        gnc_numeric rate = gnc_pricedb_get_nearest_before_price (
+            gnc_pricedb_get_db (gnc_get_current_book ()), currency,
+            xaccAccountGetCommodity (income), gnc_time64_get_day_end (date));
+        cash = gnc_numeric_convert (cash, xaccAccountGetCommoditySCU (asset), GNC_HOW_RND_NEVER);
+        income_amount = gnc_numeric_mul (cash, rate, xaccAccountGetCommoditySCU (income),
+                                         GNC_HOW_RND_ROUND_HALF_UP);
+        gnc_numeric value = gnc_numeric_convert (cash, gnc_commodity_get_fraction (currency), GNC_HOW_RND_NEVER);
+        if (gnc_numeric_check (value) || gnc_numeric_check (income_amount) ||
+            !gnc_numeric_positive_p (income_amount))
+        {
+            gtk_assistant_set_current_page (assistant, 3);
+            gnc_error_dialog (GTK_WINDOW (assistant), "%s",
+                              _("Cannot post cash in lieu. Check the amount in the asset account's currency "
+                                "and the exchange rate to the income account's currency on the split date."));
+            return;
+        }
+    }
+
     gnc_suspend_gui_refresh ();
 
     trans = xaccMallocTransaction (gnc_get_current_book ());
 
     xaccTransBeginEdit (trans);
 
-    xaccTransSetCurrency (trans, gnc_default_currency ());
-
-    date = gnc_date_edit_get_date (GNC_DATE_EDIT (info->date_edit));
+    xaccTransSetCurrency (trans, currency);
     xaccTransSetDatePostedSecsNormalized (trans, date);
 
     {
@@ -418,15 +445,14 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
 
     }
 
-    amount = gnc_amount_edit_get_amount (GNC_AMOUNT_EDIT (info->cash_edit));
-    if (gnc_numeric_positive_p (amount))
+    if (gnc_numeric_positive_p (cash))
     {
         const char *memo;
 
         memo = gtk_entry_get_text (GTK_ENTRY (info->memo_entry));
 
         /* asset split */
-        account = gnc_tree_view_account_get_selected_account (GNC_TREE_VIEW_ACCOUNT(info->asset_tree));
+        account = asset;
 
         split = xaccMallocSplit (gnc_get_current_book ());
 
@@ -437,14 +463,14 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
 
         xaccTransAppendSplit (trans, split);
 
-        xaccSplitSetAmount (split, amount);
-        xaccSplitSetValue (split, amount);
+        xaccSplitSetAmount (split, cash);
+        xaccSplitSetValue (split, cash);
 
         xaccSplitSetMemo (split, memo);
 
 
         /* income split */
-        account = gnc_tree_view_account_get_selected_account (GNC_TREE_VIEW_ACCOUNT(info->income_tree));
+        account = income;
 
         split = xaccMallocSplit (gnc_get_current_book ());
 
@@ -455,8 +481,8 @@ gnc_stock_split_assistant_finish (GtkAssistant *assistant,
 
         xaccTransAppendSplit (trans, split);
 
-        xaccSplitSetAmount (split, gnc_numeric_neg (amount));
-        xaccSplitSetValue (split, gnc_numeric_neg (amount));
+        xaccSplitSetAmount (split, gnc_numeric_neg (income_amount));
+        xaccSplitSetValue (split, gnc_numeric_neg (cash));
 
         xaccSplitSetMemo (split, memo);
     }

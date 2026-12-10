@@ -1151,7 +1151,6 @@ gnc_plugin_page_budget_cmd_allperiods_budget (GSimpleAction *simple,
     GncPluginPageBudgetPrivate *priv;
     GtkTreeSelection *sel;
     GtkWidget *dialog, *val, *dtr, *add, *mult;
-    gint result;
     GtkBuilder *builder;
     const gchar *txt;
 
@@ -1194,11 +1193,8 @@ gnc_plugin_page_budget_cmd_allperiods_budget (GSimpleAction *simple,
     mult = GTK_WIDGET(gtk_builder_get_object (builder, "RB_Multiply"));
 
     gtk_widget_show_all (dialog);
-    result = gtk_dialog_run (GTK_DIALOG(dialog));
-    switch (result)
+    while (gtk_dialog_run (GTK_DIALOG(dialog)) == GTK_RESPONSE_OK)
     {
-    case GTK_RESPONSE_OK:
-
         priv->sigFigs = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON(dtr));
         priv->action = REPLACE;
         txt = gtk_entry_get_text (GTK_ENTRY(val));
@@ -1212,16 +1208,13 @@ gnc_plugin_page_budget_cmd_allperiods_budget (GSimpleAction *simple,
             !gtk_entry_get_text_length (GTK_ENTRY(val)))
             priv->action = UNSET;
 
-        if (xaccParseAmount (txt, TRUE, &priv->allValue, NULL) ||
-            priv->action == UNSET)
-        {
-            gnc_budget_begin_edit (priv->budget);
-            gtk_tree_selection_selected_foreach (sel, allperiods_budget_helper,
-                                                 page);
-            gnc_budget_commit_edit (priv->budget);
-        }
-        break;
-    default:
+        if (priv->action != UNSET &&
+            !gnc_budget_view_parse_amount (GTK_WINDOW (dialog), txt, &priv->allValue))
+            continue;
+
+        gnc_budget_begin_edit (priv->budget);
+        gtk_tree_selection_selected_foreach (sel, allperiods_budget_helper, page);
+        gnc_budget_commit_edit (priv->budget);
         break;
     }
     gtk_widget_destroy (dialog);

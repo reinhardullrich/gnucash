@@ -1006,7 +1006,9 @@ gnc_xfer_update_to_amount (XferDialog *xferData)
         to_amount = gnc_numeric_mul(gnc_amount_edit_get_amount(amount_edit),
                                     price_value, scu, GNC_HOW_RND_ROUND_HALF_UP);
 
-    /* Update the dialog. */
+    /* An unrepresentable result must clear any previous conversion. */
+    if (gnc_numeric_check (to_amount))
+        to_amount = gnc_numeric_zero ();
     gnc_amount_edit_set_amount(to_amount_edit, to_amount);
     if (gnc_numeric_zero_p(to_amount))
         gtk_entry_set_text(GTK_ENTRY(gnc_amount_edit_gtk_entry(to_amount_edit)),
@@ -1444,28 +1446,36 @@ check_accounts  (XferDialog* xferData, Account* from_account,
 static gboolean
 check_edit(XferDialog *xferData)
 {
-    if (!gnc_amount_edit_evaluate (GNC_AMOUNT_EDIT (xferData->price_edit), NULL))
+    const auto by_price = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (xferData->price_radio));
+    auto edit = GNC_AMOUNT_EDIT (by_price ? xferData->price_edit : xferData->to_amount_edit);
+    if (!gnc_amount_edit_evaluate (edit, NULL))
     {
-        if (gtk_toggle_button_get_active
-            (GTK_TOGGLE_BUTTON(xferData->price_radio)))
-        {
-            gnc_parse_error_dialog (xferData, _("You must enter a valid price."));
-            LEAVE("invalid price");
-            return FALSE;
-        }
+        gnc_parse_error_dialog (xferData, by_price ? _("You must enter a valid price.") :
+                                                      _("You must enter a valid 'to' amount."));
+        return FALSE;
     }
 
-    if (!gnc_amount_edit_evaluate (GNC_AMOUNT_EDIT (xferData->to_amount_edit), NULL))
+    if (by_price)
     {
-        if (gtk_toggle_button_get_active
-            (GTK_TOGGLE_BUTTON(xferData->amount_radio)))
+        auto price = gnc_amount_edit_get_amount (edit);
+        if (gnc_numeric_check (price) || !gnc_numeric_positive_p (price))
         {
-            gnc_parse_error_dialog (xferData,
-                                    _("You must enter a valid 'to' amount."));
-            LEAVE("invalid to amount");
+            gnc_error_dialog (GTK_WINDOW (xferData->dialog), "%s",
+                              _("The exchange rate must be greater than zero."));
             return FALSE;
         }
+        gnc_xfer_update_to_amount (xferData);
     }
+
+    auto rate = gnc_xfer_dialog_compute_price_value (xferData);
+    if (gnc_numeric_check (rate) || !gnc_numeric_positive_p (rate))
+    {
+        gnc_error_dialog (GTK_WINDOW (xferData->dialog), "%s",
+                          _("The converted amount must be nonzero and have the same sign as the original amount."));
+        return FALSE;
+    }
+    if (!by_price)
+        gnc_amount_edit_set_amount (GNC_AMOUNT_EDIT (xferData->price_edit), rate);
     return TRUE;
 }
 
@@ -1652,13 +1662,6 @@ gnc_xfer_dialog_response_cb (GtkDialog *dialog, gint response, gpointer data)
         return;
     }
 
-    /* We're closing, either by cancel, esc or ok
-     * Remove date changed handler to prevent it from triggering
-     * on a focus-out event while we're already destroying the widget */
-    g_signal_handlers_disconnect_by_func (G_OBJECT (xferData->date_entry),
-                                            (gpointer)gnc_xfer_date_changed_cb,
-                                            xferData);
-
     if (response != GTK_RESPONSE_OK)
     {
         gnc_close_gui_component_by_data (DIALOG_TRANSFER_CM_CLASS, xferData);
@@ -1708,10 +1711,9 @@ gnc_xfer_dialog_response_cb (GtkDialog *dialog, gint response, gpointer data)
 
     if (xferData->exch_rate)
     {
-        /* If we've got the price-button set, then make sure we update the
-         * to-amount before we use it.
-         */
-        if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(xferData->price_radio)))
+        /* Different commodities were already converted and checked above. */
+        if (gnc_commodity_equiv (xferData->from_commodity, xferData->to_commodity) &&
+            gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (xferData->price_radio)))
             gnc_xfer_update_to_amount(xferData);
 
         auto price_value = gnc_xfer_dialog_compute_price_value(xferData);
@@ -2016,6 +2018,9 @@ close_handler (gpointer user_data)
     ENTER(" ");
     auto dialog = GTK_WIDGET (xferData->dialog);
 
+    /* Hiding the dialog can trigger the date field's focus-out handler. */
+    g_signal_handlers_disconnect_by_func (xferData->date_entry,
+                                         (gpointer)gnc_xfer_date_changed_cb, xferData);
     gnc_save_window_size (GNC_PREFS_GROUP, GTK_WINDOW (dialog));
     gtk_widget_hide (dialog);
     gnc_xfer_dialog_close_cb(GTK_DIALOG(dialog), xferData);
