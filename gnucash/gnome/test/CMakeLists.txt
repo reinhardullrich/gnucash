@@ -63,17 +63,23 @@ gnc_add_test (test-assistant-stock-transaction
 if(UNIX AND NOT APPLE)
   get_guile_env()
   add_test(NAME test-close-report-tab COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-report-tab.py $<TARGET_FILE:gnucash>
-    ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash)
-  set_tests_properties(test-close-report-tab PROPERTIES ENVIRONMENT "${GUILE_ENV}"
+    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-tab.py $<TARGET_FILE:gnucash>
+    ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash
+    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-report-tab.scm "Closed queued and rendering report tabs")
+  add_test(NAME test-close-register-tab COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-tab.py $<TARGET_FILE:gnucash>
+    ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash
+    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-register-tab.scm "Closed register with accessible retained")
+  set_tests_properties(test-close-report-tab test-close-register-tab PROPERTIES ENVIRONMENT "${GUILE_ENV}"
     SKIP_RETURN_CODE 77 TIMEOUT 75)
   add_dependencies(testbuild gnucash)
 endif()
 
 set_dist_list(test_gnome_DIST
   CMakeLists.txt
-  test-close-report-tab.py
+  test-close-tab.py
   test-close-report-tab.scm
+  test-close-register-tab.scm
   test-invoice-report-builtin-default.cpp
   ${test_gnome_scheme_SOURCES}
   ${test_gnome_SOURCES}

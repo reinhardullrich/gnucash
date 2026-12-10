@@ -497,9 +497,7 @@ gnc_split_reg_dispose(GObject *obj)
 {
     GNCSplitReg *gsr = GNC_SPLIT_REG(obj);
 
-    if (gsr->filter_text)
-        g_free (gsr->filter_text);
-    gsr->filter_text = NULL;
+    g_clear_pointer (&gsr->filter_text, g_free);
 
     gnc_prefs_remove_cb_by_func (GNC_PREFS_GROUP_GENERAL,
                                  GNC_PREF_ACCOUNTING_LABELS,
@@ -508,10 +506,12 @@ gnc_split_reg_dispose(GObject *obj)
 
     if (gsr->reg)
     {
-        g_signal_handlers_disconnect_by_data (gsr->reg, gsr);
-        gtk_widget_destroy (GTK_WIDGET (gsr->reg));
+        GtkWidget *reg = GTK_WIDGET (g_steal_pointer (&gsr->reg));
+        g_signal_handlers_disconnect_by_data (reg, gsr);
+        gtk_widget_destroy (reg);
     }
-    gsr->reg = NULL;
+
+    G_OBJECT_CLASS (gnc_split_reg_parent_class)->dispose (obj);
 }
 
 /**

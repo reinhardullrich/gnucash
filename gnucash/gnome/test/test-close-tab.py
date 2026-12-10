@@ -1,4 +1,4 @@
-"""Run the report-tab regression in the application with an isolated book and profile."""
+"""Run a tab-closing regression in the application with an isolated book and profile."""
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as directory:
     profile = Path(directory)
     config = profile / "config" / "gnucash"
     config.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).with_suffix(".scm"), config / "config-user.scm")
+    shutil.copyfile(sys.argv[3], config / "config-user.scm")
     book = profile / "test.gnucash"
     shutil.copyfile(sys.argv[2], book)
     env = dict(os.environ, XDG_CONFIG_HOME=str(profile / "config"),
@@ -23,5 +23,5 @@ with tempfile.TemporaryDirectory() as directory:
                GNC_DATA_HOME=str(profile / "data" / "gnucash"), GNC_CONFIG_HOME=str(config))
     run = subprocess.run([sys.argv[1], str(book)], env=env, stdout=subprocess.PIPE,
                          text=True, timeout=60, check=True)
-    if "Closed queued and rendering report tabs" not in run.stdout:
-        sys.exit("The application exited before verifying report-tab closing.")
+    if sys.argv[4] not in run.stdout:
+        sys.exit("The application exited before verifying tab closing.")
