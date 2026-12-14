@@ -18,6 +18,8 @@ BuildRequires: guile30-devel desktop-file-utils libappstream-glib libsecret-deve
 BuildRequires: libdbi-devel libdbi-dbd-mysql libdbi-dbd-pgsql libdbi-dbd-sqlite
 BuildRequires: boost-devel gtest-devel gmock-devel webkit2gtk4.1-devel
 BuildRequires: python3-devel python3-setuptools python3-gobject
+# CMake selects quote tests based on the Perl modules present at configure time.
+BuildRequires: perl-Finance-Quote perl-JSON-Parse perl-Getopt-Std
 Requires: gnucash-docs >= %{version}
 Requires: dconf gnome-icon-theme
 Requires: perl(Finance::Quote) perl(JSON::Parse) perl(Getopt::Std)
@@ -36,7 +38,7 @@ sed -i 's/-Wno-implicit //g' bindings/python/CMakeLists.txt
 
 %build
 %global optflags %{optflags} -Wno-parentheses -Wno-error
-%cmake -DWITH_PYTHON=ON -DCOMPILE_GSCHEMAS=OFF
+%cmake -DWITH_PYTHON=ON -DCOMPILE_GSCHEMAS=OFF -DGNC_TEST_INSTALLED_GUI=%{_bindir}/gnucash
 %cmake_build
 %cmake_build --target testbuild
 

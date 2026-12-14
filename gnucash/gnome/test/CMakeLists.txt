@@ -61,23 +61,32 @@ gnc_add_test (test-assistant-stock-transaction
 )
 
 if(UNIX AND NOT APPLE)
-  get_guile_env()
+  # Package builders can run the GUI tests against the installed package.
+  # Its libraries and Guile modules must come from the same installation.
+  if(GNC_TEST_INSTALLED_GUI)
+    set(gui_test_program "${GNC_TEST_INSTALLED_GUI}")
+    set(gui_test_env "")
+  else()
+    get_guile_env()
+    set(gui_test_program "$<TARGET_FILE:gnucash>")
+    set(gui_test_env "${GUILE_ENV}")
+  endif()
   add_test(NAME test-close-report-tab COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-tab.py $<TARGET_FILE:gnucash>
+    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-tab.py ${gui_test_program}
     ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash
     ${CMAKE_CURRENT_SOURCE_DIR}/test-close-report-tab.scm "Closed queued and rendering report tabs")
   add_test(NAME test-close-register-tab COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-tab.py $<TARGET_FILE:gnucash>
+    ${CMAKE_CURRENT_SOURCE_DIR}/test-close-tab.py ${gui_test_program}
     ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash
     ${CMAKE_CURRENT_SOURCE_DIR}/test-close-register-tab.scm "Closed register with accessible retained")
-  set_tests_properties(test-close-report-tab test-close-register-tab PROPERTIES ENVIRONMENT "${GUILE_ENV}"
+  set_tests_properties(test-close-report-tab test-close-register-tab PROPERTIES ENVIRONMENT "${gui_test_env}"
     SKIP_RETURN_CODE 77 TIMEOUT 75)
   add_dependencies(testbuild gnucash)
   if(WITH_PYTHON)
     add_test(NAME test-python-startup COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/test-python-startup.py $<TARGET_FILE:gnucash>
+      ${CMAKE_CURRENT_SOURCE_DIR}/test-python-startup.py ${gui_test_program}
       ${CMAKE_SOURCE_DIR}/doc/examples/reg_doc_example.gnucash)
-    set_tests_properties(test-python-startup PROPERTIES ENVIRONMENT "${GUILE_ENV}"
+    set_tests_properties(test-python-startup PROPERTIES ENVIRONMENT "${gui_test_env}"
       SKIP_RETURN_CODE 77 TIMEOUT 200)
     add_dependencies(testbuild gncmod-python)
   endif()

@@ -75,9 +75,4 @@ if len(tests) < 144 or any(t.find('skipped') is not None for t in tests):
 PY
     python3 /src/bindings/python/tests/test_sqlite_save_retry.py -v
     python3 /src/bindings/python/tests/test_price_and_wrapping.py -v
-    fixture=/src/doc/examples/reg_doc_example.gnucash
-    tests=/src/gnucash/gnome/test
-    python3 "$tests/test-python-startup.py" /usr/bin/gnucash "$fixture"
-    python3 "$tests/test-close-tab.py" /usr/bin/gnucash "$fixture" \
-        "$tests/test-close-report-tab.scm" "Closed queued and rendering report tabs"
 fi
