@@ -74,7 +74,8 @@ by preventing negative stock balances.<br/>")
       gnc:pagename-general optname-price-source
       "d" (N_ "The source of price information.") "pricedb-nearest"
       (list (vector 'pricedb-latest (N_ "Most recent"))
-            (vector 'pricedb-nearest (N_ "Nearest to report date"))))
+            (vector 'pricedb-nearest (N_ "Nearest to report date"))
+            (vector 'pricedb-before (N_ "Last up through report date"))))
 
     (gnc-register-multichoice-option options
       gnc:pagename-general optname-basis-method
@@ -318,23 +319,6 @@ by preventing negative stock balances.<br/>")
      )
     )
 
-  ;; Given a price list and a currency find the price for that currency on the list.
-  ;; If there is none for the requested currency, return the first one.
-  ;; The price list is released but the price returned is ref counted.
-  (define (find-price price-list currency)
-    (if (eqv? price-list '()) #f
-      (let ((price (car price-list)))
-        (for-each
-          (lambda (p)
-            (if (gnc-commodity-equiv currency (gnc-price-get-currency p))
-                (set! price p))
-            (if (gnc-commodity-equiv currency (gnc-price-get-commodity p))
-                (set! price (gnc-price-invert p))))
-          price-list)
-        (gnc-price-ref price)
-        (gnc-price-list-destroy price-list)
-        price)))
-
   ;; Return true if either account is the parent of the other or they are siblings
   (define (parent-or-sibling? a1 a2)
     (let ((a2parent (gnc-account-get-parent a2))
@@ -391,7 +375,7 @@ by preventing negative stock balances.<br/>")
 
 
                  ;; the price of the commodity at the time of the report
-                 (price (price-fn commodity currency to-date))
+                 (price (price-fn commodity))
                  ;; the value of the commodity, expressed in terms of
                  ;; the report's currency.
                  (value #f)  ;; Set after looking up the price.
@@ -453,7 +437,7 @@ by preventing negative stock balances.<br/>")
                                                  (list current)
                                                  (case price-source
                                                    ((pricedb-latest) (gnc:get-today))
-                                                   ((pricedb-nearest) to-date)
+                                                   ((pricedb-nearest pricedb-before) to-date)
                                                    (else (gnc:get-today)))  ;; error, but don't crash
                                                  #f))))  ;; Any currency
                         ;; Find the first (most recent) one that can be converted to report currency
@@ -982,22 +966,7 @@ by preventing negative stock balances.<br/>")
     (if (not (null? accounts))
         ; at least 1 account selected
         (let* ((exchange-fn (gnc:case-exchange-fn price-source currency to-date))
-               (pricedb (gnc-pricedb-get-db (gnc-get-current-book)))
-               (price-fn
-                (case price-source
-                  ((pricedb-latest)
-                   (lambda (foreign domestic date)
-                    (find-price (gnc-pricedb-lookup-latest-any-currency pricedb foreign)
-                                domestic)))
-                  ((pricedb-before)
-                   (lambda (foreign domestic date)
-                    (find-price (gnc-pricedb-lookup-nearest-before-any-currency-t64
-                                 pricedb foreign (time64CanonicalDayTime date))
-                                domestic)))
-                  ((pricedb-nearest)
-                   (lambda (foreign domestic date)
-                    (find-price (gnc-pricedb-lookup-nearest-in-time-any-currency-t64
-                     pricedb foreign (time64CanonicalDayTime date)) domestic)))))
+               (price-fn (gnc:portfolio-price-fn price-source currency to-date))
                (headercols (list (G_ "Account")))
                (totalscols (list (gnc:make-html-table-cell/markup "total-label-cell" (G_ "Total"))))
                (sum-total-moneyin (gnc-numeric-zero))

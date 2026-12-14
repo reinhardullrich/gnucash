@@ -408,6 +408,22 @@ class TestGetPriceReturnsGncNumeric(PriceSession):
             self.test_comm, self.usd, date)
         self.assertIsInstance(val, GncNumeric)
 
+    def test_zero_direct_price_overrides_indirect_conversion(self):
+        eur = self.table.lookup("CURRENCY", "EUR")
+        for commodity, currency, amount in [(self.usd, eur, 2), (self.test_comm, eur, 0)]:
+            if amount == 0:
+                self.assertEqual(float(self.pricedb.get_latest_price(self.test_comm, eur)), 90)
+            price = GncPrice(self.book)
+            price.set_commodity(commodity)
+            price.set_currency(currency)
+            price.set_time64(datetime(2025, 6, 16))
+            price.set_value(GncNumeric(amount))
+            self.assertTrue(self.pricedb.add_price(price))
+        as_of = datetime(2025, 6, 17)
+        self.assertEqual(float(self.pricedb.get_latest_price(self.test_comm, eur)), 0)
+        self.assertEqual(float(self.pricedb.get_nearest_price(self.test_comm, eur, as_of)), 0)
+        self.assertEqual(float(self.pricedb.get_nearest_before_price(self.test_comm, eur, as_of)), 0)
+
     def test_get_latest_price_arithmetic(self):
         """Verify the returned GncNumeric supports arithmetic."""
         val = self.pricedb.get_latest_price(self.test_comm, self.usd)

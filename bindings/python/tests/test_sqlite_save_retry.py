@@ -2,7 +2,7 @@
 from contextlib import closing, contextmanager
 import ctypes
 from ctypes.util import find_library
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -16,6 +16,34 @@ from gnucash.gnucash_core import GnuCashBackendException
 
 
 class TestSQLiteSaveRetry(unittest.TestCase):
+    def test_price_only_new_book(self):
+        # Do not request a root account before saving, even indirectly.
+        with tempfile.TemporaryDirectory() as directory:
+            uri = "sqlite3://" + str(Path(directory) / "prices.gnucash")
+            offset = timezone(timedelta(hours=5, minutes=30))
+            times = [datetime(2026, 1, 15, 0, 30, tzinfo=timezone.utc),
+                     datetime(2026, 7, 15, 0, 30, tzinfo=offset),
+                     date(2026, 8, 1), datetime(2026, 9, 1, 14), 1780401600]
+            with Session(uri, SessionOpenMode.SESSION_NEW_STORE) as session:
+                book = session.book
+                table = book.get_table()
+                for when in times:
+                    price = GncPrice(book)
+                    price.set_commodity(table.lookup("CURRENCY", "USD"))
+                    price.set_currency(table.lookup("CURRENCY", "EUR"))
+                    price.set_time64(when)
+                    price.set_value(GncNumeric(9, 10))
+                    self.assertTrue(book.get_price_db().add_price(price))
+                session.save()
+            with Session(uri, SessionOpenMode.SESSION_READ_ONLY) as session:
+                book = session.book
+                table = book.get_table()
+                quotes = book.get_price_db().get_prices(
+                    table.lookup("CURRENCY", "USD"), table.lookup("CURRENCY", "EUR"))
+                self.assertCountEqual([q.get_time64() for q in quotes],
+                                      [datetime.fromtimestamp(t.timestamp()) for t in times[:2]]
+                                      + [datetime(2026, 8, 1), times[3], datetime.fromtimestamp(times[4])])
+
     def exercise_retry(self, operation):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "book.gnucash"
@@ -108,6 +136,41 @@ class TestSQLiteSaveRetry(unittest.TestCase):
                     account.SetCommodity(session.book.get_table().lookup("CURRENCY", "EUR"))
                     session.book.get_root_account().append_child(account)
             yield path, uri
+
+    def test_inverse_quote_is_never_saved(self):
+        with self.saved_book() as (path, uri):
+            with Session(uri) as session:
+                book = session.book
+                table = book.get_table()
+                price = GncPrice(book)
+                price.begin_edit()
+                price.set_commodity(table.lookup("CURRENCY", "USD"))
+                price.set_currency(table.lookup("CURRENCY", "EUR"))
+                price.set_time64(datetime(2026, 1, 15, 12))
+                price.set_value(GncNumeric(9, 10))
+                price.commit_edit()
+                self.assertTrue(book.get_price_db().add_price(price))
+                price.unref()
+            for mode in (SessionOpenMode.SESSION_NORMAL_OPEN, SessionOpenMode.SESSION_READ_ONLY):
+                with Session(uri, mode) as session:
+                    book = session.book
+                    table = book.get_table()
+                    price = book.get_price_db().lookup_latest(
+                        table.lookup("CURRENCY", "USD"), table.lookup("CURRENCY", "EUR"))
+                    self.assertFalse(core.qof_book_session_not_saved(book.instance))
+                    inverse = core.gnc_price_invert(price.instance)
+                    try:
+                        self.assertEqual(core.gnc_price_get_source(inverse), core.PRICE_SOURCE_TEMP)
+                        self.assertEqual(core.gnc_price_get_value(inverse).num, 10)
+                        self.assertEqual(core.gnc_price_get_value(inverse).denom, 9)
+                    finally:
+                        core.gnc_price_unref(inverse)
+                    self.assertFalse(core.qof_book_session_not_saved(book.instance))
+                    self.assertEqual(session.get_error(), core.ERR_BACKEND_NO_ERR)
+                    self.assertEqual(book.get_price_db().get_num_prices(), 1)
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM prices").fetchone(), (1,))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM gnclock").fetchone(), (0,))
 
     def test_interrupted_recovery_is_atomic_and_readonly(self):
         with self.saved_book() as (path, uri), closing(sqlite3.connect(path)) as db:

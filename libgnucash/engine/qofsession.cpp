@@ -56,6 +56,7 @@ static QofLogModule log_module = QOF_MOD_SESSION;
 #include "qofsession.hpp"
 #include "gnc-backend-prov.hpp"
 #include "gnc-uri-utils.h"
+#include "Account.h"
 
 #include <vector>
 #include <boost/algorithm/string.hpp>
@@ -445,6 +446,10 @@ QofSessionImpl::is_saving () const noexcept
 void
 QofSessionImpl::save (QofPercentageFunc percentage_func) noexcept
 {
+    // A price-only book may have no root yet. Create it before attaching
+    // the backend, and only after any Save As book swap has taken place.
+    if (m_creating && m_backend)
+        gnc_book_get_root_account (m_book);
     if (!qof_book_session_not_saved (m_book)) //Clean book, nothing to do.
         return;
     m_saving = true;

@@ -98,7 +98,7 @@ private:
     std::string m_uri;
 
     bool m_saving;
-    bool m_creating;
+    bool m_creating{false};
     bool m_read_only{false};
 
     /* If any book subroutine failed, this records the failure reason

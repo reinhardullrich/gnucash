@@ -405,6 +405,45 @@
       a)))
 
 (define (portfolio-misc-tests)
+  (test-group-with-cleanup "portfolio valuation cutoff"
+    (call-with-values (lambda () (make-accounts '("ACME" "XYZ")))
+      (lambda (env a)
+        (define (report uuid)
+          (render-sxml uuid
+                       `(("General" "Price Source" pricedb-before)
+                         ("General" "Date" (absolute . ,(dmy 10 1 2000))))))
+        (post env a 1 1 2000 '(("ACME" 50 10) ("Bank" -50 -50)))
+        (add-price "ACME" a 3 1 2000 10)
+        (add-price "ACME" a 11 1 2000 40)
+        (test-equal "advanced: no future quote" "$10.00"
+          (fifth (row-for (report advanced-uuid) "ACME")))
+        (gnc-pricedb-create (gnc-default-currency)
+                            (xaccAccountGetCommodity (assoc-ref a "ACME"))
+                            (- (gnc:time64-end-day-time (dmy 10 1 2000)) 3600) 20)
+        (test-equal "advanced: evening quote" "$20.00"
+          (fifth (row-for (report advanced-uuid) "ACME")))
+        (test-equal "portfolio: same quote for price and value" '("$20.00" "$200.00")
+          (drop (row-for (report portfolio-uuid) "ACME") 4))
+        (buy env a 1 5 10)
+        (let ((sxml (report portfolio-uuid)))
+          (test-equal "unknown price" '("Missing price" "Unavailable")
+            (drop (row-for sxml "XYZ") 4))
+          (test-assert "no partial total" (string-contains (page-text sxml) "Total unavailable")))
+        (gnc-pricedb-create (currency "AUD") (xaccAccountGetCommodity (assoc-ref a "XYZ"))
+                            (dmy 6 1 2000) 3)
+        (test-equal "unknown exchange rate" "Unavailable"
+          (sixth (row-for (report portfolio-uuid) "XYZ")))
+        (add-price "XYZ" a 7 1 2000 0)
+        (test-equal "known zero does not prevent total" '("Total" "$200.00")
+          (total-row (report portfolio-uuid)))
+        (gnc-pricedb-create (xaccAccountGetCommodity (assoc-ref a "XYZ"))
+                            (gnc-default-currency) (dmy 9 1 2000) 1/4)
+        (test-equal "inverse price and value" '("$4.00" "$20.00")
+          (drop (row-for (report portfolio-uuid) "XYZ") 4))
+        (test-equal "advanced: same inverse price" "$4.00"
+          (fifth (row-for (report advanced-uuid) "XYZ")))))
+    (teardown))
+
   (test-group-with-cleanup "portfolio-share-digits"
     (begin
       (create-fraction-book)

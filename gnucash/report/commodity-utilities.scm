@@ -55,6 +55,7 @@
 (export gnc:case-exchange-fn)
 (export gnc:case-exchange-time-fn)
 (export gnc:case-price-fn)
+(export gnc:portfolio-price-fn)
 (export gnc:sum-collector-commodity)
 (export gnc:uniform-commodity?)
 
@@ -808,6 +809,39 @@
               (foreign-mon (gnc:make-gnc-monetary commodity 1))
               (domestic-mon (exchange-fn foreign-mon target-curr)))
          (gnc:gnc-monetary-amount domestic-mon))))))
+
+;; Both portfolio reports need a price object for the price editor link.
+;; Prefer a direct price, then a convertible one. If conversion is missing,
+;; keep the original quote available for display. The caller owns one ref.
+(define (gnc:portfolio-price-fn source currency to-date)
+  (define db (gnc-pricedb-get-db (gnc-get-current-book)))
+  (define rate (gnc:case-price-fn source currency to-date))
+  (lambda (commodity)
+    (define (forward? p)
+      (gnc-commodity-equiv commodity (gnc-price-get-commodity p)))
+    (define (other p)
+      (if (forward? p) (gnc-price-get-currency p) (gnc-price-get-commodity p)))
+    (let* ((prices (case source
+                     ((pricedb-latest)
+                      (gnc-pricedb-lookup-latest-any-currency db commodity))
+                     ((pricedb-before)
+                      (gnc-pricedb-lookup-nearest-before-any-currency-t64 db commodity to-date))
+                     ((pricedb-nearest)
+                      (gnc-pricedb-lookup-nearest-in-time-any-currency-t64
+                       db commodity (time64CanonicalDayTime to-date)))
+                     (else '())))
+           (usable (filter (lambda (p)
+                             (or (forward? p) (not (zero? (gnc-price-get-value p)))))
+                           prices))
+           (chosen (or (find (lambda (p) (gnc-commodity-equiv currency (other p))) usable)
+                       (find (lambda (p) (positive? (rate (other p)))) usable)
+                       (and (pair? usable) (car usable))))
+           (price (and chosen
+                       (if (forward? chosen)
+                           (begin (gnc-price-ref chosen) chosen)
+                           (gnc-price-invert chosen)))))
+      (gnc-price-list-destroy prices)
+      price)))
 
 ;; Return a ready-to-use function. Which one to use is determined by
 ;; the value of 'source-option', whose possible values are set in

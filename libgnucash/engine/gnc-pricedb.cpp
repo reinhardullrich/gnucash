@@ -28,6 +28,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <optional>
 #include "gnc-date.h"
 #include "gnc-datetime.hpp"
 #include "gnc-numeric.h"
@@ -394,14 +395,15 @@ gnc_price_invert (GNCPrice *p)
     QofBook *book = qof_instance_get_book (QOF_INSTANCE(p));
     GNCPrice *new_p = gnc_price_create (book);
     qof_instance_copy_version(new_p, p);
-    gnc_price_begin_edit(new_p);
-    gnc_price_set_time64(new_p, gnc_price_get_time64(p));
-    gnc_price_set_source(new_p, PRICE_SOURCE_TEMP);
-    gnc_price_set_typestr(new_p, gnc_price_get_typestr(p));
-    gnc_price_set_commodity(new_p, gnc_price_get_currency(p));
-    gnc_price_set_currency(new_p, gnc_price_get_commodity(p));
-    gnc_price_set_value(new_p, gnc_numeric_invert(gnc_price_get_value(p)));
-    gnc_price_commit_edit(new_p);
+    // This is a temporary view of an existing quote. The public setters
+    // would mark the book dirty and commit a new row to a SQL backend.
+    new_p->tmspec = p->tmspec;
+    new_p->source = PRICE_SOURCE_TEMP;
+    if (p->type)
+        CACHE_REPLACE (new_p->type, p->type);
+    new_p->commodity = p->currency;
+    new_p->currency = p->commodity;
+    new_p->value = gnc_numeric_invert (p->value);
     return new_p;
 }
 
@@ -2456,14 +2458,13 @@ indirect_price_conversion (GNCPriceDB *db, const gnc_commodity *from,
 }
 
 
-static gnc_numeric
+static std::optional<gnc_numeric>
 direct_price_conversion (GNCPriceDB *db, const gnc_commodity *from,
                          const gnc_commodity *to, time64 t, gboolean before_date)
 {
     GNCPrice *price;
-    gnc_numeric retval = gnc_numeric_zero();
 
-    if (!from || !to) return retval;
+    if (!from || !to) return std::nullopt;
 
     if (t == INT64_MAX)
         price = gnc_pricedb_lookup_latest(db, from, to);
@@ -2472,14 +2473,17 @@ direct_price_conversion (GNCPriceDB *db, const gnc_commodity *from,
     else
         price = gnc_pricedb_lookup_nearest_in_time64(db, from, to, t);
 
-    if (!price) return retval;
+    if (!price) return std::nullopt;
 
-    retval = gnc_price_get_value (price);
+    auto retval = gnc_price_get_value (price);
 
-    if (gnc_price_get_commodity (price) != from)
-        retval = gnc_numeric_invert (retval);
-
+    const bool inverse = gnc_price_get_commodity (price) != from;
     gnc_price_unref (price);
+    if (inverse)
+    {
+        if (gnc_numeric_zero_p (retval)) return std::nullopt;
+        return gnc_numeric_invert (retval);
+    }
     return retval;
 }
 
@@ -2490,21 +2494,14 @@ get_nearest_price (GNCPriceDB *pdb,
                    const time64 t,
                    gboolean before)
 {
-    gnc_numeric price;
-
     if (gnc_commodity_equiv (orig_curr, new_curr))
         return gnc_numeric_create (1, 1);
 
-    /* Look for a direct price. */
-    price = direct_price_conversion (pdb, orig_curr, new_curr, t, before);
-
-    /*
-     * no direct price found, try find a price in another currency
-     */
-    if (gnc_numeric_zero_p (price))
-        price = indirect_price_conversion (pdb, orig_curr, new_curr, t, before);
-
-    return gnc_numeric_reduce (price);
+    // A direct quote of zero is a valid valuation, even if an indirect
+    // conversion through a different currency would give a nonzero price.
+    auto price = direct_price_conversion (pdb, orig_curr, new_curr, t, before);
+    return gnc_numeric_reduce (price ? *price : indirect_price_conversion (
+        pdb, orig_curr, new_curr, t, before));
 }
 
 gnc_numeric

@@ -30,73 +30,75 @@
     @author Christoph Holtermann, mail@c-holtermann.net - modifications 2019-04
     @ingroup python_bindings */
 
-// A typemap for converting python dates to time64 in functions that
-// require time64 as an argument
-%typemap(in) time64 {
+%{
+#include <math.h>
+
+static int
+python_to_time64 (PyObject *obj, time64 *seconds)
+{
     PyDateTime_IMPORT;
+    if (!PyDateTimeAPI)
+        return 0;
 
-    if (!PyDate_Check($input) && !PyLong_Check($input)) {
-        PyErr_SetString(PyExc_ValueError,"date, datetime or integer expected");
-        return NULL;
+    if (PyLong_Check (obj))
+    {
+        *seconds = PyLong_AsLongLong (obj);
+        return !PyErr_Occurred ();
+    }
+    if (!PyDate_Check (obj))
+    {
+        PyErr_SetString (PyExc_ValueError, "date, datetime or integer expected");
+        return 0;
     }
 
-    if (PyDate_Check($input)) {
-        struct tm time = {PyDateTime_DATE_GET_SECOND($input),
-                          PyDateTime_DATE_GET_MINUTE($input),
-                          PyDateTime_DATE_GET_HOUR($input),
-                          PyDateTime_GET_DAY($input),
-                          PyDateTime_GET_MONTH($input) - 1,
-                          PyDateTime_GET_YEAR($input) - 1900};
-        $1 = gnc_mktime(&time);
-    } else {
-        $1 = PyLong_AsLong($input);
+    struct tm local = {0};
+    if (PyDateTime_Check (obj))
+    {
+        PyObject *offset = PyObject_CallMethod (obj, "utcoffset", NULL);
+        if (!offset)
+            return 0;
+        int aware = offset != Py_None;
+        Py_DECREF (offset);
+        if (aware)
+        {
+            // Let Python resolve the UTC offset and ambiguous local times.
+            PyObject *stamp = PyObject_CallMethod (obj, "timestamp", NULL);
+            if (!stamp)
+                return 0;
+            double value = PyFloat_AsDouble (stamp);
+            Py_DECREF (stamp);
+            if (PyErr_Occurred ())
+                return 0;
+            if (!(value >= INT64_MIN && value < (double)INT64_MAX))
+            {
+                PyErr_SetString (PyExc_OverflowError, "timestamp out of range");
+                return 0;
+            }
+            *seconds = (time64)floor (value);
+            return 1;
+        }
+        local.tm_sec = PyDateTime_DATE_GET_SECOND (obj);
+        local.tm_min = PyDateTime_DATE_GET_MINUTE (obj);
+        local.tm_hour = PyDateTime_DATE_GET_HOUR (obj);
     }
+    local.tm_mday = PyDateTime_GET_DAY (obj);
+    local.tm_mon = PyDateTime_GET_MONTH (obj) - 1;
+    local.tm_year = PyDateTime_GET_YEAR (obj) - 1900;
+    *seconds = gnc_mktime (&local);
+    return 1;
+}
+%}
+
+%typemap(in) time64 {
+    if (!python_to_time64 ($input, &$1))
+        SWIG_fail;
 }
 
-// A typemap for converting python dates to time64 *, for functions that
-// requires a time64 * as an argument. BIG ASSUMPTION, the function
-// receiving this pointer is going to make a copy of the data. After the
-// function call, the memory for the time64 used to perform this conversion
-// is going to be lost, so make damn sure that the recipient of this pointer
-// is NOT going to dereference it sometime after this function call takes place.
-//
-// As far as I know, the xaccTransSetDate[Posted|Entered|Due]TS functions
-// from Transaction.h are the only functions with time64 * that we re
-// actually using. I have personally verified in the source that the pointer
-// being produced by this typemap is being dereferenced, and the data copied
-// in all three functions.
-// 
-// The memory for the time64 used for this conversion is allocated on the
-// stack. (SWIG will name the variables ts1, ts2, ts3...)
-//
-// Mark Jenkins <mark@parit.ca>
-//
-// as far as I can see all occurrences of pointers to time64 are now covered
-// by the named typemaps below (2019-04)
-//
-// Christoph Holtermann <mail@c-holtermann.net>
-
+// The callee must copy the value before the wrapper returns.
 %typemap(in) time64 * (time64 secs) {
-    PyDateTime_IMPORT;
-
-    if (!PyDate_Check($input) && !PyLong_Check($input)) {
-        PyErr_SetString(PyExc_ValueError,"date, datetime or integer expected");
-        return NULL;
-    }
-    
-    if (PyDate_Check($input)) {
-        struct tm time = {PyDateTime_DATE_GET_SECOND($input),
-                          PyDateTime_DATE_GET_MINUTE($input),
-                          PyDateTime_DATE_GET_HOUR($input),
-                          PyDateTime_GET_DAY($input),
-                          PyDateTime_GET_MONTH($input) - 1,
-                          PyDateTime_GET_YEAR($input) - 1900};
-        time64 secs = gnc_mktime(&time);
-        $1 = &secs;
-    } else {
-        time64 secs = PyLong_AsLong($input);
-        $1 = &secs;
-    }
+    if (!python_to_time64 ($input, &secs))
+        SWIG_fail;
+    $1 = &secs;
 }
 
 /* A typemap for converting time64 values returned from functions to

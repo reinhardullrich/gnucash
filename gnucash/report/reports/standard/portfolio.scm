@@ -84,7 +84,8 @@
 (define (portfolio-renderer report-obj)
 
  (let ((work-done 0)
-       (work-to-do 0))
+       (work-to-do 0)
+       (complete? #t))
 
   ;; These are some helper functions for looking up option values.
 
@@ -111,22 +112,33 @@
                                   current to-date #f))
                  (units (cadr (unit-collector 'getpair commodity #f)))
 
-                 (price-info (price-fn commodity to-date))
+                 (price-info (price-fn commodity))
                  (price (car price-info))
-                 (price-monetary (if price
-                                     (gnc:make-gnc-monetary
-                                      (gnc-price-get-currency price)
-                                      (gnc-price-get-value price))
-                                     (gnc:make-gnc-monetary
-                                      currency
-                                      (cdr price-info))))
-                 (value (exchange-fn (gnc:make-gnc-monetary commodity units)
-                                     currency)))
+                 (rate (cdr price-info))
+                 (price-monetary
+                  (cond (price (gnc:make-gnc-monetary (gnc-price-get-currency price)
+                                                       (gnc-price-get-value price)))
+                        (rate (gnc:make-gnc-monetary currency rate))
+                        (else #f)))
+                 (value
+                  (cond
+                   ((zero? units) (gnc:make-gnc-monetary currency 0))
+                   ((not price-monetary) #f)
+                   ((not price) (exchange-fn (gnc:make-gnc-monetary commodity units)
+                                             currency))
+                   ((positive? rate)
+                    (gnc:make-gnc-monetary
+                     currency (gnc-numeric-convert (* units (gnc-price-get-value price) rate)
+                                                    (gnc-commodity-get-fraction currency)
+                                                    GNC-RND-ROUND)))
+                   (else #f))))
 
             (set! work-done (+ 1 work-done))
             (gnc:report-percent-done (* 100 (/ work-done work-to-do)))
             (if (or include-empty (not (gnc-numeric-zero-p units)))
-                (begin (collector 'add currency (gnc:gnc-monetary-amount value))
+                (begin (if value
+                           (collector 'add currency (gnc:gnc-monetary-amount value))
+                           (set! complete? #f))
                        (gnc:html-table-append-row/markup!
                         table
                         row-style
@@ -138,9 +150,11 @@
                                (xaccPrintAmount units share-print-info))
                               (gnc:make-html-table-header-cell/markup
                                "number-cell"
-                               (gnc:html-price-anchor price price-monetary))
+                               (if price-monetary
+                                   (gnc:html-price-anchor price price-monetary)
+                                   (G_ "Missing price")))
                               (gnc:make-html-table-header-cell/markup
-                               "number-cell" value)))
+                               "number-cell" (or value (G_ "Unavailable")))))
                        ;;(display (format #f "Shares: ~6d  " (gnc-numeric-to-double units)))
                        ;;(display units) (newline)
                        (if price (gnc-price-unref price))
@@ -181,63 +195,22 @@
 
     ;(gnc:debug "accounts" accounts)
     (if (not (null? accounts))
-        (let* ((commodity-list (gnc:accounts-get-commodities
-                                (gnc-accounts-and-all-descendants accounts)
-                                currency))
-               (pricedb (gnc-pricedb-get-db (gnc-get-current-book)))
-               (exchange-fn (gnc:case-exchange-fn price-source currency to-date))
+        (let* ((exchange-fn (gnc:case-exchange-fn price-source currency to-date))
+               (quote-fn (gnc:portfolio-price-fn price-source currency to-date))
+               (rate (gnc:case-price-fn price-source currency to-date))
                (price-fn
-                (case price-source
-                  ((weighted-average average-cost)
-                   (lambda (foreign date)
+                (lambda (foreign)
+                  (cond
+                   ((gnc-commodity-equiv foreign currency) (cons #f 1))
+                   ((memq price-source '(weighted-average average-cost))
                     (cons #f (gnc-numeric-div
-                               (gnc:gnc-monetary-amount
-                                  (exchange-fn (gnc:make-gnc-monetary foreign
-                                                  (gnc-numeric-create 10000 1))
-                                                  currency))
-                               (gnc-numeric-create 10000 1)
-                               GNC-DENOM-AUTO
-                               (logior (GNC-DENOM-SIGFIGS 5) GNC-RND-ROUND)))))
-                  ((pricedb-latest)
-                   (lambda (foreign date)
-                     (let* ((price
-                             (gnc-pricedb-lookup-latest-any-currency
-                              pricedb foreign))
-                            (fn (if (and price (> (length price) 0))
-                                    (let* ((the_price
-                                            (if (gnc-commodity-equiv
-                                                 foreign
-                                                 (gnc-price-get-commodity (car price)))
-                                                (car price)
-                                                (gnc-price-invert (car price))))
-                                           (v (gnc-price-get-value the_price)))
-                                          (gnc-price-ref (car price))
-                                          (cons (car price) v))
-                                        (cons #f (gnc-numeric-zero)))))
-                       (if price (gnc-price-list-destroy price))
-                       fn)))
-                  ((pricedb-before)
-                   (lambda (foreign date)
-                     (let ((price (gnc-pricedb-lookup-nearest-before-any-currency-t64
-                                   pricedb foreign (time64CanonicalDayTime date))))
-                       (cond
-                        ((null? price) (cons #f 0))
-                        (else (let ((p (car price)))
-                                (gnc-price-ref p)
-                                (gnc-price-list-destroy price)
-                                (cons p (gnc-price-get-value p))))))))
-                  ((pricedb-nearest)
-                   (lambda (foreign date)
-                     (let*  ((price
-                             (gnc-pricedb-lookup-nearest-in-time-any-currency-t64
-                              pricedb foreign (time64CanonicalDayTime date)))
-                            (fn (if (and price (> (length price) 0))
-                                    (let* ((v (gnc-price-get-value (car price))))
-                                           (gnc-price-ref (car price))
-                                           (cons (car price) v))
-                                         (cons #f (gnc-numeric-zero)))))
-                       (if price (gnc-price-list-destroy price))
-                       fn))))))
+                              (gnc:gnc-monetary-amount
+                               (exchange-fn (gnc:make-gnc-monetary foreign 10000) currency))
+                              10000 GNC-DENOM-AUTO
+                              (logior (GNC-DENOM-SIGFIGS 5) GNC-RND-ROUND))))
+                   (else
+                    (let ((price (quote-fn foreign)))
+                      (cons price (and price (rate (gnc-price-get-currency price))))))))))
 
           (gnc:html-table-set-col-headers!
            table
@@ -259,18 +232,23 @@
             (gnc:make-html-table-cell/size
              1 6 (gnc:make-html-text (gnc:html-markup-hr)))))
 
-          (collector
-           'format
-           (lambda (currency amount)
-             (gnc:html-table-append-row/markup!
-              table
-              "grand-total"
-              (list (gnc:make-html-table-cell/markup
-                     "total-label-cell" (G_ "Total"))
-                    (gnc:make-html-table-cell/size/markup
-                     1 5 "total-number-cell"
-                     (gnc:make-gnc-monetary currency amount)))))
-           #f)
+          (if complete?
+              (collector
+               'format
+               (lambda (currency amount)
+                 (gnc:html-table-append-row/markup!
+                  table
+                  "grand-total"
+                  (list (gnc:make-html-table-cell/markup
+                         "total-label-cell" (G_ "Total"))
+                        (gnc:make-html-table-cell/size/markup
+                         1 5 "total-number-cell"
+                         (gnc:make-gnc-monetary currency amount)))))
+               #f)
+              (gnc:html-table-append-row/markup!
+               table "grand-total"
+               (list (gnc:make-html-table-cell/size
+                      1 6 (G_ "Total unavailable because a price or exchange rate is missing.")))))
 
           (gnc:html-document-add-object! document table))
 
