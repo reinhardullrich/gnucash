@@ -111,16 +111,12 @@
 
     (teardown)))
 
-
-
 (define (test-stock-split-import)
   (let* ((book (gnc-get-current-book))
          (root (gnc-get-current-root-account))
          (table (gnc-commodity-table-get-table book))
          (eur (gnc-commodity-table-lookup table "CURRENCY" "EUR"))
          (stocks (make-hash-table)))
-    (hash-set! stocks "Example" (gnc-commodity-table-insert table
-      (gnc-commodity-new book "Example" "NASDAQ" "EX" "" 10000)))
     (define* (convert records #:optional (header "!Account\nNBroker\nTInvst\n^\n!Type:Invst\n"))
       (let* ((file (make-qif-file))
              (port (mkstemp! (string-copy "qif-investment-XXXXXX")))
@@ -143,6 +139,8 @@
                    (qif-import:qif-to-gnc (list file) accts categories memos stocks
                                           (gnc-commodity-get-printname eur) #\n #f))))
           (lambda () (delete-file path)))))
+    (hash-set! stocks "Example" (gnc-commodity-table-insert table
+      (gnc-commodity-new book "Example" "NASDAQ" "EX" "" 10000)))
     (let ((fee-root (convert "D12/20/2025\nPFee\nT-12\nLBank\n^\nD12/21/2025\nPFee\nT-12\nLBank\n^\n"
                              "!Account\nNBank\nTBank\n^\n!Type:Bank\n")))
       (test-equal "fees in a category named after the bank reduce its balance" -24

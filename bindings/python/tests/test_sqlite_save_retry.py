@@ -1,7 +1,5 @@
 """SQLite save, retry, and lock cleanup regressions."""
 from contextlib import closing, contextmanager
-import ctypes
-from ctypes.util import find_library
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
@@ -549,35 +547,8 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                                  .GetDescription(), "external")
 
     def test_full_save_with_rejected_price(self):
-        # Install an authorizer on the SQLite connection opened inside libdbi.
-        # Reject exactly one price insert; allow all subsequent SQL and cleanup.
-        library = find_library("sqlite3")
-        if not library:
-            self.skipTest("SQLite library unavailable for fault injection")
-        sql = ctypes.CDLL(library)
-        ptr, integer, string = ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p
-        authorizer = ctypes.CFUNCTYPE(integer, ptr, integer, string, string, string, string)
-        initializer = ctypes.CFUNCTYPE(integer, ptr, ptr, ptr)
-        sql.sqlite3_set_authorizer.argtypes = [ptr, authorizer, ptr]
-        sql.sqlite3_auto_extension.argtypes = sql.sqlite3_cancel_auto_extension.argtypes = [initializer]
-        denied = []
-
-        @authorizer
-        def reject_price(context, action, table, column, database, trigger):
-            if not denied and action == sqlite3.SQLITE_INSERT and table == b"prices":
-                denied.append(True)
-                return sqlite3.SQLITE_DENY
-            return sqlite3.SQLITE_OK
-
-        @initializer
-        def install(db, error, api):
-            return sql.sqlite3_set_authorizer(db, reject_price, None)
-
-        self.assertEqual(sql.sqlite3_auto_extension(install), sqlite3.SQLITE_OK)
-        self.addCleanup(sql.sqlite3_cancel_auto_extension, install)
         for existing in (None, "sqlite3", "xml"):
             with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
-                denied.clear()
                 path = Path(directory) / "book.gnucash"
                 uri = "sqlite3://" + str(path)
                 mode = SessionOpenMode.SESSION_NEW_STORE
@@ -598,7 +569,10 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                 price = GncPrice(book)
                 price.set_commodity(table.lookup("CURRENCY", "EUR"))
                 price.set_currency(table.lookup("CURRENCY", "USD"))
-                price.set_time64(datetime(2025, 1, 1))
+                # The SQL time column maps MAXTIME to NULL. SQLite must reject
+                # the insert because prices.date is NOT NULL, even on systems
+                # that do not support sqlite3_auto_extension.
+                price.set_time64(datetime(9999, 12, 31, tzinfo=timezone.utc))
                 price.set_value(GncNumeric(11, 10))
                 price.set_typestr("last")
                 self.assertTrue(book.get_price_db().add_price(price))
@@ -608,7 +582,6 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                         source.swap_data(session)
                         with self.assertRaises(GnuCashBackendException):
                             session.save()
-                        self.assertTrue(denied)
                         self.assertTrue(core.qof_book_session_not_saved(book.instance))
                         if existing == "xml":
                             self.assertEqual(path.read_bytes(), original)
@@ -622,6 +595,7 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                                 else:
                                     self.assertIsNone(db.execute(
                                         "SELECT name FROM sqlite_master WHERE name='books'").fetchone())
+                        price.set_time64(datetime(2025, 1, 1))
                         session.save()
                         self.assertFalse(core.qof_book_session_not_saved(book.instance))
                         book.get_root_account().SetDescription("edit after retry")
@@ -629,6 +603,10 @@ with Session(sys.argv[1], SessionOpenMode.SESSION_BREAK_LOCK) as writer:
                     source.destroy()
                 with Session(uri) as reopened:
                     self.assertEqual(reopened.book.get_root_account().GetDescription(), "edit after retry")
+                    table = reopened.book.get_table()
+                    saved_price = reopened.book.get_price_db().lookup_latest(
+                        table.lookup("CURRENCY", "EUR"), table.lookup("CURRENCY", "USD"))
+                    self.assertEqual(saved_price.get_time64(), datetime(2025, 1, 1))
                 with closing(sqlite3.connect(path)) as db:
                     self.assertEqual(db.execute("SELECT value_num,value_denom FROM prices").fetchall(), [(11, 10)])
                     self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='old metadata_back'").fetchone())

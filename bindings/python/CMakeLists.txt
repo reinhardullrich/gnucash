@@ -88,6 +88,11 @@ if(WITH_PYTHON)
 
   add_executable(sqlite3test EXCLUDE_FROM_ALL sqlite3test.c ${SWIG_GNUCASH_CORE_C})
   target_link_libraries(sqlite3test gnc-app-utils gnc-engine ${Python3_LIBRARIES})
+  # Both targets compile time64.i, which uses floor for fractional timestamps.
+  if(UNIX)
+    target_link_libraries(gnucash_core_c m)
+    target_link_libraries(sqlite3test m)
+  endif()
   target_include_directories(sqlite3test PRIVATE ${gnucash_core_c_INCLUDE_DIRS})
   target_compile_options(sqlite3test PRIVATE -Wno-implicit -Wno-missing-prototypes -Wno-declaration-after-statement -Wno-missing-declarations)
   if (HAVE_STRINGOP_TRUNCATION)
