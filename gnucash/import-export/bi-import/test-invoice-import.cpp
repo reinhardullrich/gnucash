@@ -87,8 +87,8 @@ TEST(InvoiceImport, LongItemStaysOnOneRow)
     g_unlink(path);
     ASSERT_EQ(RESULT_OK, result);
     g_string_free(stats.ignored_lines, TRUE);
-    EXPECT_EQ(2u, stats.n_imported);
-    EXPECT_EQ(0u, stats.n_ignored);
+    EXPECT_EQ(2, stats.n_imported);
+    EXPECT_EQ(0, stats.n_ignored);
     GtkTreeIter iter;
     ASSERT_TRUE(gtk_tree_model_get_iter_first(GTK_TREE_MODEL(store), &iter));
     g_autofree char* desc = nullptr;
