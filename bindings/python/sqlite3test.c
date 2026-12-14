@@ -19,11 +19,17 @@
 \********************************************************************/
 
 #include <config.h>
-#include "qofsession.h"
-#define TESTFILE "/tmp/blah.gnucash"
-int main()
+#include <glib/gstdio.h>
+#include "qof.h"
+#include "gnc-engine.h"
+
+int main(void)
 {
-    const char* testurl = "sqlite3://" TESTFILE;
+    GError *error = NULL;
+    gchar *directory = g_dir_make_tmp("gnucash-sqlite-XXXXXX", &error);
+    g_assert_no_error(error);
+    gchar *path = g_build_filename(directory, "test.gnucash", NULL);
+    gchar *testurl = g_strconcat("sqlite3://", path, NULL);
     char * no_args[1] = { NULL };
     QofSession* s = NULL;
 
@@ -37,6 +43,10 @@ int main()
     qof_session_save(s, NULL);
     qof_session_end(s);
     qof_session_destroy(s);
-    unlink(TESTFILE);
+    g_unlink(path);
+    g_rmdir(directory);
+    g_free(testurl);
+    g_free(path);
+    g_free(directory);
     return 0;
 }
