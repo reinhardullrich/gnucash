@@ -41,14 +41,15 @@ sleep 1
 kill -0 "$display"
 
 if [[ $3 == build ]]; then
-    git config --global --add safe.directory /src
-    test "$(git -C /src rev-parse HEAD)" = "$2"
-    cmake -S /src -B metadata -G Ninja -DWITH_PYTHON=ON
+    # CMake generates po/POTFILES.in in the source directory.
+    cp -R /src source
+    test "$(git -C source rev-parse HEAD)" = "$2"
+    cmake -S source -B metadata -G Ninja -DWITH_PYTHON=ON
     cmake --build metadata -j3 --target gnc-vcs-info ChangeLog \
         gnucash/gnome/gnucash.appdata.xml.in po/gnucash.pot
     mkdir SOURCES
     archive="$HOME/SOURCES/gnucash-5.17.tar"
-    git -C /src archive --prefix=gnucash-5.17/ -o "$archive" HEAD
+    git -C source archive --prefix=gnucash-5.17/ -o "$archive" HEAD
     tar rf "$archive" --transform='s|^|gnucash-5.17/|' -C metadata \
         ChangeLog gnucash/gnome/gnucash.appdata.xml.in \
         libgnucash/core-utils/gnc-vcs-info.h po/gnucash.pot
