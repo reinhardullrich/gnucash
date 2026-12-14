@@ -408,6 +408,23 @@ class TestGetPriceReturnsGncNumeric(PriceSession):
             self.test_comm, self.usd, date)
         self.assertIsInstance(val, GncNumeric)
 
+    def test_zero_price_converted_through_common_currency(self):
+        eur = self.table.lookup("CURRENCY", "EUR")
+        when = datetime(2025, 6, 16)
+        for commodity, amount in [(eur, 2), (self.test_comm, 0)]:
+            price = GncPrice(self.book)
+            price.set_commodity(commodity)
+            price.set_currency(self.usd)
+            price.set_time64(when)
+            price.set_value(GncNumeric(amount))
+            self.assertTrue(self.pricedb.add_price(price))
+        db = self.pricedb
+        for value in (db.get_latest_price(self.test_comm, eur),
+                      db.get_nearest_price(self.test_comm, eur, when),
+                      db.get_nearest_before_price(self.test_comm, eur, when),
+                      db.get_latest_price(eur, self.test_comm)):
+            self.assertEqual((value.num(), value.denom()), (0, 1))
+
     def test_zero_direct_price_overrides_indirect_conversion(self):
         eur = self.table.lookup("CURRENCY", "EUR")
         for commodity, currency, amount in [(self.usd, eur, 2), (self.test_comm, eur, 0)]:

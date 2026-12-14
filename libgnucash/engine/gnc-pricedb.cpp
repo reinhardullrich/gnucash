@@ -2394,6 +2394,11 @@ convert_price (const gnc_commodity *from, const gnc_commodity *to, PriceTuple tu
     gnc_price_unref (tuple.from);
     gnc_price_unref (tuple.to);
 
+    // A zero factor gives a zero valuation. A zero divisor makes the
+    // reverse rate unavailable, which this API also represents as zero.
+    if (gnc_numeric_zero_p (p1_val) || gnc_numeric_zero_p (p2_val))
+        return gnc_numeric_zero ();
+
     if ((p1_com == from && p2_com == to) ||
         (p1_cur == from && p2_cur == to))
     {
