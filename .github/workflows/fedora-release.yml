@@ -1,0 +1,79 @@
+name: Fedora 44 ARM64 release
+run-name: Fedora 44 ARM64 · ${{ inputs.tag || github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New release tag for the current main commit, e.g. 5.17-fork.3
+        required: true
+        type: string
+  push:
+    tags: ['5.17-fork.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fedora-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    if: github.repository == 'reinhardullrich/gnucash' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release target
+        run: |
+          [[ "$TAG" =~ ^5\.17-fork\.[1-9][0-9]*$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "Tag $TAG already exists" >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Build, test and install in a disposable Fedora container
+        run: |
+          mkdir "$RUNNER_TEMP/rpm"
+          docker run --rm --volume "$GITHUB_WORKSPACE:/src:ro" \
+            --volume "$RUNNER_TEMP/rpm:/out" --workdir /src \
+            registry.fedoraproject.org/fedora:44 \
+            bash util/ci/fedora/release.sh "$TAG" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora-aarch64
+          path: ${{ runner.temp }}/rpm/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fedora-aarch64
+          path: rpm
+      - name: Publish the tested RPM and its checksum
+        working-directory: rpm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${TAG##*.}
+          file="gnucash-5.17-${version}.fc44.fork.${version}.${GITHUB_SHA:0:10}.aarch64.rpm"
+          sha256sum --check "$file.sha256"
+          printf '%s\n\n' \
+            "Built and tested on [GitHub Actions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for Fedora 44 aarch64 from commit $GITHUB_SHA." \
+            "The RPM is unsigned. Download both files and verify the checksum before upgrading. Close GnuCash first." > notes.md
+          printf '%s\n' '```sh' "sha256sum --check $file.sha256 && sudo dnf upgrade ./$file" '```' >> notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "GnuCash $TAG for Fedora 44 ARM64" --notes-file notes.md "$file" "$file.sha256"
