@@ -1661,8 +1661,13 @@ test_xaccAccountOrder ( )
     g_assert_true (xaccAccountOrder (ab, aa) == 1);
 
     ab = xaccMallocAccount (book);
+    g_assert_cmpint (xaccAccountOrder (aa, ab), == ,
+                     qof_instance_guid_compare (aa, ab));
     qof_instance_increase_editlevel (aa);
     qof_instance_increase_editlevel (ab);
+    g_object_set (G_OBJECT (ab), "type", ACCT_TYPE_ASSET, NULL);
+    g_assert_cmpint (xaccAccountOrder (aa, ab), < , 0);
+    g_assert_cmpint (xaccAccountOrder (ab, aa), > , 0);
     g_object_set (G_OBJECT (aa),
                   "code", "3333",
                   "type", ACCT_TYPE_ASSET,

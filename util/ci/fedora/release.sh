@@ -53,13 +53,26 @@ if [[ $3 == build ]]; then
     tar rf "$archive" --transform='s|^|gnucash-5.17/|' -C metadata \
         ChangeLog gnucash/gnome/gnucash.appdata.xml.in \
         libgnucash/core-utils/gnc-vcs-info.h po/gnucash.pot
-    rpmbuild -bb "${macros[@]}" --define "_topdir $HOME" \
+    rpmbuild -bb --noclean "${macros[@]}" --define "_topdir $HOME" \
         --define "_smp_build_ncpus 3" --define "_buildhost github-actions" "$spec"
     rpmkeys -K "RPMS/aarch64/$file"
 elif [[ $3 == test ]]; then
     test "$(rpm -q gnucash).rpm" = "$file"
     gnucash --version
     gnucash-cli --version
+    # Run the suite with the RPM's runtime dependencies, schemas and
+    # Python modules installed, then exercise the installed binaries.
+    if ! ctest --test-dir "$(cat test-build-dir)" -j2 --timeout 200 --no-tests=error \
+               --output-on-failure --output-junit "$HOME/results.xml"; then
+        tail -n 40 /tmp/gnucash.trace* 2>/dev/null || true
+        exit 1
+    fi
+    python3 - <<'PY'
+import xml.etree.ElementTree as ET
+tests = ET.parse('results.xml').findall('.//testcase')
+if len(tests) < 144 or any(t.find('skipped') is not None for t in tests):
+    raise SystemExit('Expected all 144 or more tests to run without skips')
+PY
     python3 /src/bindings/python/tests/test_sqlite_save_retry.py -v
     python3 /src/bindings/python/tests/test_price_and_wrapping.py -v
     fixture=/src/doc/examples/reg_doc_example.gnucash

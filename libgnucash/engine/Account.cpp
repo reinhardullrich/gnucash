@@ -2370,7 +2370,7 @@ xaccAccountOrder (const Account *aa, const Account *ab)
 {
     AccountPrivate *priv_aa, *priv_ab;
     const char *da, *db;
-    int ta, tb, result;
+    int result;
 
     if (aa == ab) return 0;
     if (!ab) return -1;
@@ -2389,10 +2389,12 @@ xaccAccountOrder (const Account *aa, const Account *ab)
         return result;
 
     /* otherwise, sort on account type */
-    ta = priv_aa->type;
-    tb = priv_ab->type;
-    ta = revorder[ta];
-    tb = revorder[tb];
+    // New accounts may be sorted before they have a type (ACCT_TYPE_NONE).
+    auto rank = [] (int type) {
+        return type >= 0 && type < NUM_ACCOUNT_TYPES ? revorder[type] : -1;
+    };
+    const auto ta = rank (priv_aa->type);
+    const auto tb = rank (priv_ab->type);
     if (ta < tb) return -1;
     if (ta > tb) return +1;
 

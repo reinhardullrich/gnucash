@@ -54,15 +54,7 @@ find %{buildroot}%{_libdir} -name '*.la' -delete
 desktop-file-validate %{buildroot}%{_datadir}/applications/gnucash.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_datadir}/metainfo/gnucash.appdata.xml
 glib-compile-schemas --strict %{_vpath_builddir}/share/glib-2.0/schemas
-ctest --test-dir %{_vpath_builddir} -j2 --timeout 200 --no-tests=error \
-      --output-on-failure --output-junit "$HOME/results.xml"
-python3 - <<'PY'
-import os
-import xml.etree.ElementTree as ET
-tests = ET.parse(os.path.expanduser('~/results.xml')).findall('.//testcase')
-if len(tests) < 144 or any(t.find('skipped') is not None for t in tests):
-    raise SystemExit('Expected all 144 or more tests to run without skips')
-PY
+realpath %{_vpath_builddir} > "$HOME/test-build-dir"
 
 %files -f %{name}.lang
 %docdir %{_datadir}/doc/gnucash
